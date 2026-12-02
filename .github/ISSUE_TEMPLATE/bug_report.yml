@@ -1,0 +1,34 @@
+name: Bug report
+description: Something behaves differently from what the docs say it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        If this could expose a service's token, let a tool call run without its capability or signed approval, or let a peer be reached outside its tunnels, use the private security advisory instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: The smallest steps that show it. Generic identifiers only (example.com, com.example.*), and no tokens or keys.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Geese commit and FastATP version
+      placeholder: "abc1234, fastatp 0.3.1"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform, and which model and MCP server
+      placeholder: "Linux, a local model, the time server"

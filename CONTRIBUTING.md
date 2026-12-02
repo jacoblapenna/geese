@@ -1,0 +1,48 @@
+# Contributing to Geese
+
+Thanks for considering a contribution. Geese is young and its design is
+still being built out, so please open an issue before starting anything
+large.
+
+## Read first
+
+1. [`README.md`](README.md): what Geese is.
+2. [`AGENTS.md`](AGENTS.md): the rules the design must keep. If you work
+   with an AI coding agent, seed it with this file before it writes a line.
+
+## The one rule
+
+**Every pull request states which of the design's rules it serves.** The
+pull request template asks for it. A change that breaks a rule is wrong
+until the rule itself is deliberately changed, in the open, in an issue. It
+is never worked around silently in code.
+
+Geese never changes FastATP to make itself work. If something cannot be
+composed from FastATP as released, that is an issue for
+[FastATP](https://github.com/jacoblapenna/fastatp/issues).
+
+## What gates a merge
+
+The test suite is the only gate, once there is one.
+
+An automated review should run on every pull request. It is advisory: no
+finding, on its own, blocks a merge, and you may disagree with any of them.
+What it asks of you is an answer. Before a maintainer reads your pull
+request, the tests pass and every review thread has a reply and is
+resolved: either the fix, or one or two sentences on why you are leaving
+it. Pushing a fix can draw new comments; answer those too.
+
+If no automated review ran on yours, say so in the pull request.
+
+## Conventions
+
+Examples, tests and docs use generic identifiers only (`example.com`,
+`com.example.*`). Keys, repos and service tokens are machine state and are
+never committed.
+
+## Reporting
+
+- Bugs and features: GitHub issues, using the templates.
+- Security: see [`SECURITY.md`](SECURITY.md). Please don't open a public
+  issue for a vulnerability.
+- Conduct: see [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md).

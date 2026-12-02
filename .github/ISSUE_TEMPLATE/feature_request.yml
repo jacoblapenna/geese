@@ -1,0 +1,33 @@
+name: Feature request
+description: Propose a change to Geese.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Every addition is measured against the rules in `AGENTS.md`. Read them before filing.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What can't you do today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed shape
+      description: The behaviour you have in mind, in terms of peers, records and capabilities.
+    validations:
+      required: true
+  - type: textarea
+    id: rules
+    attributes:
+      label: Which rule it serves, and whether it strains any
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: What you tried or considered.
