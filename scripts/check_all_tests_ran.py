@@ -31,10 +31,25 @@ def _module_of(path: Path, root: Path) -> str:
     return ".".join(path.relative_to(root).with_suffix("").parts)
 
 
+def _module_named(classname: str, modules: set[str]) -> str:
+    """The test module a JUnit classname belongs to.
+
+    A plain test function's classname is its module. A method of a test class
+    has the class after it (tests.test_x.TestThings), so the module is the
+    longest leading part that is a test file."""
+    parts = classname.split(".")
+    for end in range(len(parts), 0, -1):
+        if ".".join(parts[:end]) in modules:
+            return ".".join(parts[:end])
+    return classname
+
+
 def check(reports_dir: Path, tests_dir: Path) -> list[str]:
     reports = sorted(reports_dir.rglob("*.xml"))
     if not reports:
         return [f"no JUnit reports found under {reports_dir}"]
+    root = tests_dir.parent
+    files = {_module_of(path, root): path for path in sorted(tests_dir.rglob("test_*.py"))}
 
     passed: set[str] = set()  # test ids that passed somewhere
     seen: dict[str, set[str]] = defaultdict(set)  # test id -> outcomes seen
@@ -54,7 +69,7 @@ def check(reports_dir: Path, tests_dir: Path) -> list[str]:
                 if outcome == "skipped":
                     module_skips[name].append(report.name)
                 continue
-            module = classname.split("::")[0]
+            module = _module_named(classname, set(files))
             seen_modules.add(module)
             test_id = f"{classname}::{name}"
             seen[test_id].add(outcome)
@@ -73,11 +88,7 @@ def check(reports_dir: Path, tests_dir: Path) -> list[str]:
                 f"module skipped at import and none of its tests passed anywhere: "
                 f"{module} (skipped in {', '.join(sorted(where))})"
             )
-    root = tests_dir.parent
-    for path in sorted(tests_dir.rglob("test_*.py")):
-        if "vectors" in path.relative_to(tests_dir).parts:
-            continue
-        module = _module_of(path, root)
+    for module, path in files.items():
         if module not in seen_modules:
             problems.append(f"test file never ran in any job: {path.relative_to(root)}")
     return problems

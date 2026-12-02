@@ -4,7 +4,8 @@ version: 2
 # and yanked first. Security updates ignore both and still arrive right away.
 #
 # Not covered by Dependabot, bumped by hand: uv itself (UV_VERSION in the
-# workflow and required-version in pyproject.toml).
+# workflow and required-version in pyproject.toml) and the build backend
+# ([build-system] in pyproject.toml).
 updates:
   - package-ecosystem: uv
     directory: /

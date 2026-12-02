@@ -1,5 +1,7 @@
 [build-system]
-requires = ["hatchling"]
+# pinned exactly and bumped by hand: the build backend is not in uv.lock, so
+# without a pin each install would build with whatever is newest that day
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [project]

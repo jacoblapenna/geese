@@ -10,7 +10,10 @@ on:
     branches: [main]
   pull_request:
 
-permissions: read-all
+# checkout is all the token is for; reports travel as artifacts, which use
+# the run's own token
+permissions:
+  contents: read
 
 env:
   # bumped by hand (Dependabot can't update it); keep in step with

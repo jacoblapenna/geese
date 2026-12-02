@@ -30,7 +30,7 @@ uv sync --locked --extra dev
 uv run ruff check .
 uv run ruff format --check .
 uv run mypy geese
-uv run pytest
+uv run pytest --cov=geese --cov-report=term --cov-fail-under=85
 ```
 
 Dependencies are pinned by `uv.lock`, and Geese depends on FastATP as
