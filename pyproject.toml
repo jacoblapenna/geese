@@ -1,0 +1,98 @@
+[build-system]
+# pinned exactly and bumped by hand: the build backend is not in uv.lock, so
+# without a pin each install would build with whatever is newest that day
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "geese"
+version = "0.1.0.dev0"
+description = "A personal executive assistant you host yourself, built on FastATP: every tool call is a signed record, and every service's secret stays in one container."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Jacob Lapenna" }]
+requires-python = ">=3.11"
+classifiers = [
+    # Geese is run from a clone, with containers. PyPI refuses an upload that
+    # carries this classifier, so it cannot be published by accident.
+    "Private :: Do Not Upload",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+]
+dependencies = [
+    # the released package from PyPI, never a path into a FastATP checkout.
+    # FastATP is pre-1.0, so a minor release may break: stay inside one.
+    "fastatp>=0.3.1,<0.4",
+]
+
+[project.urls]
+Repository = "https://github.com/jacoblapenna/geese"
+Issues = "https://github.com/jacoblapenna/geese/issues"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+    "pytest-cov>=5",
+    "ruff>=0.17.3,<0.18",
+    "mypy>=1.10",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["geese"]
+
+[tool.uv]
+# uv.lock's bytes depend on the uv that writes them. CI pins UV_VERSION in
+# .github/workflows/test.yml; an older uv here would rewrite the whole lock,
+# so it refuses to run instead. Raise this with UV_VERSION. A floor, not an
+# exact pin, so Dependabot's newer uv can still update the lock.
+required-version = ">=0.13.7"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+ignore = [
+    "SIM108",  # ternary is not always clearer
+]
+
+[tool.mypy]
+plugins = ["pydantic.mypy"]
+python_version = "3.11"
+strict = false
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+check_untyped_defs = true
+disallow_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+disallow_untyped_defs = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = ["error::DeprecationWarning:geese.*"]
+
+[tool.coverage.run]
+source = ["geese"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "@overload",
+]

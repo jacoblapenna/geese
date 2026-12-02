@@ -23,7 +23,18 @@ composed from FastATP as released, that is an issue for
 
 ## What gates a merge
 
-The test suite is the only gate, once there is one.
+The test suite is the only gate. Run what CI runs before you push:
+
+```bash
+uv sync --locked --extra dev
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy geese
+uv run pytest --cov=geese --cov-report=term --cov-fail-under=85
+```
+
+Dependencies are pinned by `uv.lock`, and Geese depends on FastATP as
+released on PyPI, never on a checkout of it.
 
 An automated review should run on every pull request. It is advisory: no
 finding, on its own, blocks a merge, and you may disagree with any of them.

@@ -2,7 +2,22 @@ version: 2
 # Every ecosystem is checked monthly and waits 7 days after an upstream
 # release before proposing it, so a compromised release has time to be caught
 # and yanked first. Security updates ignore both and still arrive right away.
+#
+# Not covered by Dependabot, bumped by hand: uv itself (UV_VERSION in the
+# workflow and required-version in pyproject.toml) and the build backend
+# ([build-system] in pyproject.toml).
 updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    # update uv.lock only; the floors in pyproject.toml change by hand
+    versioning-strategy: lockfile-only
+    groups:
+      python:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
