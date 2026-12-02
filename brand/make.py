@@ -219,14 +219,18 @@ def favicon() -> str:
 
 
 def files() -> dict:
-    out = {"favicon.svg": document("one Geese goose's head, for a browser tab", FAVICON_BOX, favicon())}
+    out = {
+        "favicon.svg": document("one Geese goose's head, for a browser tab", FAVICON_BOX, favicon())
+    }
     for name, theme in THEMES.items():
         text = theme["text"]
         out[f"mark-{name}.svg"] = document(
             f"the Geese mark for a {name} page: two geese reaching, the upper one in orange",
             MARK_BOX, mark(text))  # fmt: skip
         box, body = lockup(text)
-        out[f"lockup-{name}.svg"] = document(f"the Geese mark and name for a {name} page", box, body)
+        out[f"lockup-{name}.svg"] = document(
+            f"the Geese mark and name for a {name} page", box, body
+        )
         out[f"roundel-{name}.svg"] = document(
             f"the Geese mark in a circle for a {name} page, for an avatar",
             (0, 0, 200, 200), roundel(theme))  # fmt: skip
