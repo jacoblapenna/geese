@@ -2,6 +2,7 @@
 
 import pytest
 from fastatp import parse_record
+from fastatp.exceptions import LexiconValidationError
 from fastatp.lexicon import lookup_lexicon
 from pydantic import ValidationError
 
@@ -13,6 +14,7 @@ from geese.records import (
     Call,
     InferenceRequest,
     InferenceResult,
+    OfferedTool,
     ProposedCall,
     Ref,
     Result,
@@ -29,6 +31,8 @@ STEPS = {
     "call": Call,
     "result": Result,
     "followup": InferenceRequest,
+    "proposal2": InferenceResult,
+    "call2": Call,
 }
 
 
@@ -73,6 +77,8 @@ async def test_each_record_is_in_its_owners_repo():
         "call": w.concierge,
         "result": w.service,
         "followup": w.concierge,
+        "proposal2": w.model,
+        "call2": w.concierge,
     }
     for step, peer in owner.items():
         assert w.refs[step].did == peer.did
@@ -126,6 +132,22 @@ def test_json_too_large_for_a_record_is_refused():
         ProposedCall(id="call-1", name="get_current_time", arguments=big)
 
 
+def test_the_size_limit_counts_bytes_not_characters():
+    # each é is one character and two bytes: under the limit by one count, over by the other
+    fits = '{"a": "' + "é" * (JSON_MAX // 2 - 8) + '"}'
+    over = '{"a": "' + "é" * (JSON_MAX // 2 + 8) + '"}'
+    assert len(over) < JSON_MAX < len(over.encode())
+    assert ProposedCall(id="call-1", name="get_current_time", arguments=fits).arguments == fits
+    with pytest.raises(ValidationError):
+        ProposedCall(id="call-1", name="get_current_time", arguments=over)
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_what_python_reads_but_json_does_not_have_is_refused(constant):
+    with pytest.raises(ValidationError, match="is not JSON"):
+        ProposedCall(id="call-1", name="get_current_time", arguments=f'{{"a": {constant}}}')
+
+
 def test_an_ask_needs_words_and_a_tool_needs_a_name():
     with pytest.raises(ValidationError):
         Ask(text="", created_at=now())
@@ -139,7 +161,42 @@ async def test_a_proposal_cannot_use_one_id_twice():
     w = await work()
     twice = [ProposedCall(id="call-1", name="a", arguments="{}")] * 2
     with pytest.raises(ValidationError):
-        InferenceResult(request=w.refs["request"], model="stand-in", calls=twice, created_at=now())
+        InferenceResult(
+            request=w.refs["request"],
+            model="stand-in",
+            calls=twice,
+            finish="calls",
+            created_at=now(),
+        )
+
+
+async def test_a_proposal_that_did_not_finish_with_calls_proposes_none():
+    w = await work()
+    one = [ProposedCall(id="call-1", name="a", arguments="{}")]
+    for finish in ("stop", "length", "error"):
+        with pytest.raises(ValidationError, match="only when"):
+            InferenceResult(
+                request=w.refs["request"],
+                model="stand-in",
+                calls=one,
+                finish=finish,
+                created_at=now(),
+            )
+    with pytest.raises(ValidationError, match="only when"):
+        InferenceResult(
+            request=w.refs["request"], model="stand-in", finish="calls", created_at=now()
+        )
+    said = InferenceResult(
+        request=w.refs["request"], model="stand-in", text="It is 14:02.", created_at=now()
+    )
+    assert said.finish == "stop" and said.calls == []
+
+
+async def test_one_name_is_offered_for_one_tool():
+    w = await work()
+    same = OfferedTool(tool=w.refs["tool"], name="get_current_time", definition=DEFINITION)
+    with pytest.raises(ValidationError, match="under one name"):
+        InferenceRequest(said=w.refs["ask"], words=WORDS, tools=[same, same], created_at=now())
 
 
 async def test_results_cannot_be_carried_without_the_proposal_they_answer():
@@ -190,9 +247,14 @@ def test_a_failed_tool_is_a_result_that_says_so():
         Result(call=ref, answer=failed, created_at=now())
     with pytest.raises(ValidationError, match="not what the answer says"):
         Result(call=ref, answer=ANSWER, is_error=True, created_at=now())
+    # "true" is not true: an answer that is unclear about failing is refused
+    unclear = '{"content": [], "isError": "true"}'
+    for is_error in (True, False):
+        with pytest.raises(ValidationError, match="not true or false"):
+            Result(call=ref, answer=unclear, is_error=is_error, created_at=now())
 
 
 def test_a_record_of_one_type_is_not_read_as_another():
     ask = Ask(text="hello", created_at=now()).to_json_dict()
-    with pytest.raises(Exception, match="type mismatch"):
+    with pytest.raises(LexiconValidationError, match="type mismatch"):
         Tool.from_json_dict(ask)

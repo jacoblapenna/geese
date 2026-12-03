@@ -127,8 +127,29 @@ async def work() -> Work:
         InferenceRequest(
             said=w.refs["ask"],
             words=WORDS,
+            tools=[OfferedTool(tool=w.refs["tool"], name=tool.name, definition=DEFINITION)],
             after=w.refs["proposal"],
             results=[CarriedResult(result=w.refs["result"], call=w.refs["call"], answer=ANSWER)],
+            created_at=now(),
+        )
+    )
+    # a second round: the model reads the answer and asks for one more call
+    w.refs["proposal2"] = await w.model.write(
+        InferenceResult(
+            request=w.refs["followup"],
+            model="stand-in",
+            calls=[ProposedCall(id="call-2", name=tool.name, arguments=ARGUMENTS)],
+            finish="calls",
+            created_at=now(),
+        )
+    )
+    w.refs["call2"] = await w.concierge.write(
+        Call(
+            proposal=w.refs["proposal2"],
+            id="call-2",
+            tool=w.refs["tool"],
+            name=tool.name,
+            arguments=ARGUMENTS,
             created_at=now(),
         )
     )

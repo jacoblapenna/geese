@@ -6,6 +6,14 @@ an address and a hash. `trace` follows them and refuses the chain if any
 record is missing, has changed since it was named, is the wrong kind, or
 does not say what the step after it claims.
 
+A request late in a piece of work follows an earlier proposal and carries the
+Results that came back. `trace` walks those too, round by round to the first
+request, so a model is never shown a Result no service wrote.
+
+This is the walk for a reader who can see every repo: the user's own peer.
+A service peer cannot see a model's repo or another service's, so it cannot
+run it; what a service peer checks before it acts is the capability.
+
 It checks what the records say. It does not decide who may sign what: that
 is the capability's job. `Trace` reports whose repo each step is in, so the
 caller can hold that against a capability.
@@ -22,7 +30,16 @@ from typing import Any, TypeVar
 from fastatp import Lexicon, RepoMirror
 from fastatp.exceptions import LexiconValidationError
 
-from geese.records import Ask, Call, InferenceRequest, InferenceResult, Ref, Tool, cid_of
+from geese.records import (
+    Ask,
+    Call,
+    InferenceRequest,
+    InferenceResult,
+    Ref,
+    Result,
+    Tool,
+    cid_of,
+)
 
 #: Verified records by address: uri -> (cid, value).
 Records = Mapping[str, tuple[str, dict[str, Any]]]
@@ -48,6 +65,7 @@ class Trace:
     asker: str  # whose repo the inference request is in
     model: str  # whose repo the proposal is in
     service: str  # whose repo the Tool is in
+    rounds: int  # how many times the model was asked before it proposed this call
 
     @property
     def words(self) -> str:
@@ -94,23 +112,23 @@ def trace(call: Ref, records: Records) -> Trace:
     proposed = proposal.proposed(the_call.id)
     if proposed is None:
         raise Broken(f"the proposal has no call {the_call.id!r}")
-    if proposed.name != the_call.name:
-        raise Broken(
-            f"the proposal's call {the_call.id!r} is for {proposed.name!r}, not {the_call.name!r}"
-        )
     if proposed.arguments != the_call.arguments:
         raise Broken(f"the call's arguments are not the ones proposed as {the_call.id!r}")
 
+    # the model names a tool by the name it was shown, and one name is one tool
     request = _follow(records, proposal.request, InferenceRequest, "the proposal's request")
-    offered = [o for o in request.tools if o.tool == the_call.tool]
-    if not offered:
-        raise Broken("the model was never offered the tool this call is for")
-    if offered[0].name != tool.name or offered[0].definition != tool.definition:
+    shown = request.offered(proposed.name)
+    if shown is None:
+        raise Broken(f"the model proposed {proposed.name!r}, a tool it was never offered")
+    if shown.tool != the_call.tool:
+        raise Broken(f"the call is for another tool than the one offered as {proposed.name!r}")
+    if shown.definition != tool.definition:
         raise Broken("the tool the model was shown is not what the tool's record says")
 
     ask = _follow(records, request.said, Ask, "the request's ask")
     if request.words != ask.text:
         raise Broken("the words the model was given are not the words the user signed")
+    rounds = _earlier(records, request)
 
     return Trace(
         ask=ask,
@@ -123,4 +141,29 @@ def trace(call: Ref, records: Records) -> Trace:
         asker=proposal.request.did,
         model=the_call.proposal.did,
         service=the_call.tool.did,
+        rounds=rounds,
     )
+
+
+def _earlier(records: Records, request: InferenceRequest) -> int:
+    """Check every round before this request, back to the first. Returns how
+    many requests the work has had, this one included."""
+    rounds = 1
+    while request.after is not None:
+        step = f"round {rounds} back"
+        before = _follow(records, request.after, InferenceResult, f"{step}: the proposal followed")
+        for carried in request.results:
+            result = _follow(records, carried.result, Result, f"{step}: a carried result")
+            if result.answer != carried.answer or result.is_error != carried.is_error:
+                raise Broken(f"{step}: the model was shown an answer the service did not give")
+            if result.call != carried.call:
+                raise Broken(f"{step}: a carried result answers another call than it is shown for")
+            answered = _follow(records, carried.call, Call, f"{step}: a carried result's call")
+            if answered.proposal != request.after:
+                raise Broken(f"{step}: a carried result is not for a call of the proposal followed")
+        earlier = _follow(records, before.request, InferenceRequest, f"{step}: the request before")
+        if earlier.said != request.said or earlier.words != request.words:
+            raise Broken(f"{step}: the request before is for other words of the user's")
+        request = earlier
+        rounds += 1
+    return rounds

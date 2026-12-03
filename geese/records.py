@@ -37,10 +37,16 @@ NAMESPACE = "here.geese"
 JSON_MAX = 256 * 1024
 
 
+def _not_json(constant: str) -> Any:
+    # Python reads NaN and Infinity; JSON has neither, and another peer's
+    # parser would refuse the text
+    raise ValueError(f"{constant} is not JSON")
+
+
 def _json_of(kind: type, what: str) -> Any:
     def check(text: str) -> str:
         try:
-            value = json.loads(text)
+            value = json.loads(text, parse_constant=_not_json)
         except ValueError as e:
             raise ValueError(f"not JSON: {e}") from None
         if not isinstance(value, kind):
@@ -144,10 +150,15 @@ class OfferedTool(BaseModel):
 
     A model peer has no tunnel to a service peer, so it cannot read the Tool
     record itself. The concierge carries the copy, and the ref lets anyone
-    who can read both check the copy is true."""
+    who can read both check the copy is true.
+
+    `name` is the name the model is shown, and it is unique in its request:
+    a model proposes a tool by name alone, so one name must mean one tool.
+    When two services offer a tool of the same name, the concierge shows
+    them under two names. The definition keeps the service's own."""
 
     tool: Ref
-    name: ToolName
+    name: ToolName  # as the model is shown it
     definition: JsonObject
 
 
@@ -180,7 +191,14 @@ class InferenceRequest(Lexicon):
     def _results_follow_a_proposal(self) -> "InferenceRequest":
         if self.results and self.after is None:
             raise ValueError("results answer a proposal's calls: name it in `after`")
+        names = [offered.name for offered in self.tools]
+        if len(names) != len(set(names)):
+            raise ValueError("two tools are offered under one name")
         return self
+
+    def offered(self, name: str) -> OfferedTool | None:
+        """The tool the model was shown under this name."""
+        return next((offered for offered in self.tools if offered.name == name), None)
 
 
 class ProposedCall(BaseModel):
@@ -188,7 +206,7 @@ class ProposedCall(BaseModel):
     service acts on it. The concierge checks it and commits a Call of its own."""
 
     id: CallId  # the model's own name for this call, unique in its proposal
-    name: ToolName
+    name: ToolName  # the tool, by the name the model was shown
     arguments: JsonObject
 
 
@@ -208,6 +226,9 @@ class InferenceResult(Lexicon):
         ids = [call.id for call in self.calls]
         if len(ids) != len(set(ids)):
             raise ValueError("two proposed calls share an id")
+        # a proposal that stopped, ran out of room or failed proposes nothing
+        if bool(self.calls) != (self.finish == "calls"):
+            raise ValueError('`finish` is "calls" when, and only when, calls are proposed')
         return self
 
     def proposed(self, call_id: str) -> ProposedCall | None:
@@ -218,8 +239,9 @@ class Call(Lexicon):
     """The concierge, in its own repo: one tool call, for one service peer.
 
     It names the proposal it came from and which of the proposal's calls it
-    is, and it pins the exact Tool record it is for. The name and arguments
-    are the proposal's, unchanged."""
+    is, and it pins the exact Tool record it is for. `name` is the tool's own
+    name, the one its service knows it by. The arguments are the proposal's,
+    unchanged."""
 
     nsid = f"{NAMESPACE}.call"
     proposal: Ref
@@ -248,7 +270,10 @@ class Result(Lexicon):
         given = json.loads(self.answer)
         if not isinstance(given.get("content"), list):
             raise ValueError("the answer has no content list")
-        if (given.get("isError") is True) != self.is_error:
+        said = given.get("isError", False)
+        if not isinstance(said, bool):
+            raise ValueError("the answer's isError is not true or false")
+        if said != self.is_error:
             raise ValueError("`is_error` is not what the answer says")
         return self
 
