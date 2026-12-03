@@ -48,8 +48,9 @@ If no automated review ran on yours, say so in the pull request.
 ## Conventions
 
 Examples, tests and docs use generic identifiers only (`example.com`,
-`com.example.*`). Keys, repos and service tokens are machine state and are
-never committed.
+`com.example.*`). The one exception is Geese's own record types, which
+are named under `here.geese.*` in every install (see `geese/records.py`).
+Keys, repos and service tokens are machine state and are never committed.
 
 ## Reporting
 

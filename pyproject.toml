@@ -29,6 +29,9 @@ dependencies = [
     # the released package from PyPI, never a path into a FastATP checkout.
     # FastATP is pre-1.0, so a minor release may break: stay inside one.
     "fastatp>=0.3.1,<0.4",
+    # the record shapes are pydantic models; FastATP needs it too, but Geese
+    # imports it directly, so it says so
+    "pydantic>=2.0",
 ]
 
 [project.urls]
