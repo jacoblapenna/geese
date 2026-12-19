@@ -92,7 +92,11 @@ words that asked for it, the user's rules and signed approvals, a peer's
 desks (a repo and key for each audience, with readers as signed records),
 a verified copy of another peer's repo that recovers by itself, and the
 code that brings up a peer's WireGuard interface and serves its repos on
-the address inside it.
+the address inside it, and the one hop that speaks MCP: a client that
+starts a server, lists its tools and calls them, keeping what the server
+said whole. A small MCP server with harmless tools and no login
+(`standin-mcp`) is built beside `geese` for tests and for trying things
+with nothing to sign up for.
 [FINDINGS.md](FINDINGS.md) says what each of those showed.
 
 One thing does run end to end, in containers: three peers on a real
