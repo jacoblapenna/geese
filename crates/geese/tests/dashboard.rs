@@ -13,6 +13,7 @@ mod world;
 
 use geese::dashboard::{Dashboard, DashboardError, ServiceView, Views};
 use geese::inference::Rote;
+use geese::records::Ref;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use world::{Cast, WORDS, wait_for};
@@ -200,8 +201,9 @@ async fn deny_take_back_and_drop_the_rules() {
         .next()
         .unwrap()
         .to_owned();
-    state(&base, "the second call", |state| {
-        (state["asks"][0]["calls"][0]["needsYou"] == true).then_some(())
+    let second_call = state(&base, "the second call", |state| {
+        let call = state["asks"][0]["calls"].get(0)?.clone();
+        (call["needsYou"] == true).then_some(call)
     })
     .await;
     let taken = asked(Method::DELETE, &format!("{base}/api/asks/{key}"), None).await;
@@ -214,6 +216,30 @@ async fn deny_take_back_and_drop_the_rules() {
     .await;
     let left = get(&format!("{base}/api/state")).await;
     assert_eq!(left["asks"].as_array().unwrap().len(), 1);
+    // once the user's peer has read that the call is gone it signs no
+    // approval of it, and one signed anyway runs nothing once the
+    // service has read the same
+    let late = json!({ "call": second_call["call"], "approved": true });
+    wait_for("the approval to be refused", async || {
+        let (status, _) = asked(
+            Method::POST,
+            &format!("{service}/approvals"),
+            Some(late.clone()),
+        )
+        .await;
+        (status == StatusCode::NOT_FOUND).then_some(())
+    })
+    .await;
+    cast.calls_read(0).await;
+    let gone = Ref {
+        uri: second_call["call"]["uri"].as_str().unwrap().to_owned(),
+        cid: second_call["call"]["cid"].as_str().unwrap().to_owned(),
+    };
+    cast.approve(0, &gone).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let desk = cast.seats[0].desk.repo().await;
+    assert!(desk.list_records("here.geese.result").is_empty());
+    drop(desk);
 
     // with the rules gone, every tool is blocked
     let dropped = asked(Method::DELETE, &format!("{service}/rules"), None).await;
@@ -263,6 +289,9 @@ async fn what_is_asked_wrongly_is_refused_and_says_why() {
     let open = json!({ "tools": [], "otherwise": "allow" });
     let (status, why) = refused(Method::PUT, rules_at, open).await;
     assert_eq!(status, 400, "{why}");
+    let unclear = json!({ "tools": [], "otherwise": true });
+    let (status, why) = refused(Method::PUT, rules_at, unclear).await;
+    assert_eq!((status, why.contains("`otherwise`")), (400, true));
     // left out, it is asked about
     let (status, signed) = asked(
         Method::PUT,

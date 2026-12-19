@@ -35,7 +35,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Path, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -465,7 +465,12 @@ impl Dashboard {
         });
         let asks: Vec<Value> = asks.collect();
         let archive = inner.user.archive();
-        let usage = archive.usage().await.unwrap_or_default();
+        // an archive that cannot be read is said to be that, never
+        // shown as an empty one
+        let (usage, unread) = match archive.usage().await {
+            Ok(usage) => (usage, None),
+            Err(error) => (Vec::new(), Some(error.to_string())),
+        };
         let usage = usage
             .iter()
             .map(|(did, bytes)| json!({ "did": did, "bytes": bytes }));
@@ -488,6 +493,7 @@ impl Dashboard {
             "archive": {
                 "repos": usage.collect::<Vec<_>>(),
                 "unproved": archive.unproved(),
+                "trouble": unread,
             },
         })
     }
@@ -533,7 +539,11 @@ impl Dashboard {
                 Some(seconds.as_i64().ok_or_else(wrong)?)
             }
         };
-        let otherwise = body.get("otherwise").and_then(Value::as_str);
+        let otherwise = match body.get("otherwise") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(otherwise)) => Some(otherwise.as_str()),
+            Some(_) => return Err(Refused::bad("`otherwise` is \"ask\" or \"block\"")),
+        };
         let rules = Rules {
             service: view.service.did().to_owned(),
             // the one caller: the repo the concierge keeps for this
@@ -617,7 +627,10 @@ impl Dashboard {
             .route("/api/services/{name}/rules", delete(drop_rules))
             .route("/api/services/{name}/approvals", post(approve))
             .route("/api/trace", post(trace));
-        api.layer(middleware::from_fn_with_state(Arc::new(hosts), guard))
+        // a request is refused for where it comes from before any of it
+        // is read, and one that is too long is not read to its end
+        api.layer(DefaultBodyLimit::max(BODY_MAX))
+            .layer(middleware::from_fn_with_state(Arc::new(hosts), guard))
             .with_state(self)
     }
 }
@@ -664,16 +677,18 @@ async fn guard(State(hosts): State<Arc<[String; 3]>>, request: Request, next: Ne
 }
 
 fn body(bytes: &Bytes) -> Result<Value, Refused> {
-    if bytes.len() > BODY_MAX {
-        return Err(Refused::new(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "that is too much to ask",
-        ));
+    // no more than BODY_MAX bytes get this far: the router stops reading
+    // a longer request. Checked again here, where it is parsed
+    if bytes.len() <= BODY_MAX {
+        if bytes.is_empty() {
+            return Ok(Value::Null);
+        }
+        let read = serde_json::from_slice(bytes);
+        read.map_err(|error| Refused::bad(format!("not JSON: {error}")))
+    } else {
+        let why = "that is too much to ask";
+        Err(Refused::new(StatusCode::PAYLOAD_TOO_LARGE, why))
     }
-    if bytes.is_empty() {
-        return Ok(Value::Null);
-    }
-    serde_json::from_slice(bytes).map_err(|error| Refused::bad(format!("not JSON: {error}")))
 }
 
 async fn state(State(dashboard): State<Dashboard>) -> Answer {

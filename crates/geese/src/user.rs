@@ -168,14 +168,14 @@ impl User {
 
     /// The repo the user keeps for the concierge: the asks.
     #[must_use]
-    pub fn asks(&self) -> &RepoHandle {
+    pub(crate) fn asks(&self) -> &RepoHandle {
         &self.asks
     }
 
     /// The repo the user keeps for the service of this name: its rules
     /// and the approvals of its calls.
     #[must_use]
-    pub fn control(&self, service: &str) -> Option<&RepoHandle> {
+    pub(crate) fn control(&self, service: &str) -> Option<&RepoHandle> {
         self.seats.get(service).map(|seat| &seat.control)
     }
 
