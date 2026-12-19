@@ -2,8 +2,8 @@
 # passes or fails on reproducible checks; nothing advisory lives in this file.
 #
 # Every input is pinned: actions by commit SHA, the Rust toolchain by
-# rust-toolchain.toml, crates by Cargo.lock, and the two cargo tools by the
-# version and SHA-256 below. The tools are their projects' own release
+# rust-toolchain.toml, crates by Cargo.lock, the container images by digest
+# in the Dockerfile, and the two cargo tools by the version and SHA-256 below. The tools are their projects' own release
 # binaries, downloaded and checked against the hash, so no third-party action
 # runs here.
 name: test
@@ -53,7 +53,9 @@ jobs:
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Tests, with the coverage floor
-        run: cargo llvm-cov --locked --workspace --all-targets --fail-under-lines 85
+        # the example is the program of the container test below, which
+        # is what runs it
+        run: cargo llvm-cov --locked --workspace --all-targets --ignore-filename-regex 'examples/' --fail-under-lines 85
       - name: The logo files are the ones the drawing makes
         run: cargo xtask brand
 
@@ -79,12 +81,27 @@ jobs:
           cargo deny --version
       - run: cargo deny --locked check
 
+  tunnel:
+    # Three peers in containers on a real WireGuard tunnel: the reader the
+    # host admits reads, the one it did not admit gets no answer, and an
+    # evicted reader is cut off. See tests/tunnel/run.sh.
+    name: tunnel
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load the kernel's WireGuard
+        run: sudo modprobe wireguard
+      - name: Read, refuse and evict over a real tunnel
+        run: tests/tunnel/run.sh
+
   all-checks-passed:
     # The one check the main-branch ruleset needs to require: it fails when
     # any job above does, and a job added later is covered by adding it to
     # `needs`.
     name: all checks passed
-    needs: [rust, dependencies]
+    needs: [rust, dependencies, tunnel]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:

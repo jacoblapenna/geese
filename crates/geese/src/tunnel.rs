@@ -278,6 +278,11 @@ fn command(run: &Run, argv: &[&str]) -> Result<String, TunnelError> {
 /// place first and then moved into it, so that a write cut short never
 /// leaves half a key where the next boot would take it for a whole one.
 fn keep_key(path: &Path, private: &str) -> std::io::Result<()> {
+    // the tunnel is the first thing a new peer brings up, so the state
+    // folder may not be there yet: made as the identity would make it
+    if let Some(folder) = path.parent() {
+        crate::identity::create_private(folder)?;
+    }
     let mut beside = path.as_os_str().to_owned();
     beside.push(".new");
     let beside = PathBuf::from(beside);

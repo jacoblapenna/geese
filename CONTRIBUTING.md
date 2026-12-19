@@ -28,7 +28,8 @@ The checks are the only gate. Run what CI runs before you push:
 ```bash
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo llvm-cov --locked --workspace --all-targets --fail-under-lines 85
+cargo llvm-cov --locked --workspace --all-targets --ignore-filename-regex 'examples/' --fail-under-lines 85
+tests/tunnel/run.sh
 cargo xtask brand
 cargo deny --locked check
 ```
@@ -42,8 +43,12 @@ cargo install --locked --version 0.9.4 cargo-llvm-cov
 cargo install --locked --version 0.22.3 cargo-deny
 ```
 
-The Rust toolchain is pinned by `rust-toolchain.toml` and every crate by
-`Cargo.lock`. Geese depends on FastATP as released on crates.io, never on
+`tests/tunnel/run.sh` needs Docker with Compose and a Linux kernel with
+WireGuard. It runs three peers in containers on a real tunnel and removes
+them when it is done; nothing on your machine is changed.
+
+The Rust toolchain is pinned by `rust-toolchain.toml`, every crate by
+`Cargo.lock`, and the container images by digest in the `Dockerfile`. Geese depends on FastATP as released on crates.io, never on
 a checkout of it.
 
 An automated review should run on every pull request. It is advisory: no

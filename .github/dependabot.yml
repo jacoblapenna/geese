@@ -31,3 +31,10 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  - package-ecosystem: docker
+    # the base images in the Dockerfile at the repo root, tag and digest
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
