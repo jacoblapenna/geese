@@ -65,9 +65,14 @@ pub struct Wire {
 
 impl Wire {
     pub fn new(host: &Host, key: &str, did: &str) -> (Wire, Arc<Faults>) {
+        Wire::on(host.server().clone(), key, did)
+    }
+
+    /// As [`new`](Self::new), for a server whose host is not at hand.
+    pub fn on(server: PeerServer, key: &str, did: &str) -> (Wire, Arc<Faults>) {
         let faults = Arc::new(Faults::default());
         let wire = Wire {
-            server: host.server().clone(),
+            server,
             from: IpAddr::V6(overlay_address(key).unwrap()),
             did: did.to_owned(),
             cursor: None,

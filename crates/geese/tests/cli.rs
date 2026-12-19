@@ -72,3 +72,34 @@ fn version_names_the_package() {
         concat!("geese ", env!("CARGO_PKG_VERSION"))
     );
 }
+
+#[test]
+fn run_needs_a_config_file_and_says_what_is_wrong_with_one() {
+    let failed = geese(&["run"]);
+    assert!(!failed.status.success());
+    assert!(text(&failed.stderr).contains("--config"));
+
+    let folder = tempfile::tempdir().unwrap();
+    let missing = folder.path().join("none.toml");
+    let failed = geese(&["run", "--config", missing.to_str().unwrap()]);
+    assert!(!failed.status.success());
+    let said = text(&failed.stderr);
+    assert!(said.starts_with("geese: the config file"), "{said}");
+    assert!(said.contains("cannot be read"), "{said}");
+
+    // refused before anything is brought up: no state folder is made
+    let state = folder.path().join("state");
+    let config = folder.path().join("peer.toml");
+    let file = format!(
+        "name = \"me\"\nrole = \"butler\"\nstate = {:?}\ncards = \"/cards\"\n[tunnel]\n\
+         interface = \"wg0\"\nport = 1\nendpoint = \"me.example.com:1\"\nserve_port = 2\n",
+        state.to_str().unwrap()
+    );
+    std::fs::write(&config, file).unwrap();
+    let failed = geese(&["run", "--config", config.to_str().unwrap()]);
+    assert!(!failed.status.success());
+    assert!(text(&failed.stdout).is_empty());
+    let said = text(&failed.stderr);
+    assert!(said.contains("gives role as \"butler\""), "{said}");
+    assert!(!state.exists());
+}

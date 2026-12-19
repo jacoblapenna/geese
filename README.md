@@ -74,7 +74,7 @@ the product wherever a piece exists only because of the bridge.
 Geese is written in Rust on the
 [`fastatp`](https://crates.io/crates/fastatp) crate, and it is one binary:
 every peer in the cast is the same `geese` program with a different
-configuration. So far it can mint a peer:
+configuration. Minting a peer is one command:
 
 ```bash
 cargo run -p geese -- id --state ./state/concierge
@@ -86,57 +86,82 @@ registered anywhere and nobody was asked: the peer's name is its public
 key. A new folder is a new peer. The folder holds the peer's key: git ignores
 any folder named `state`, so keep peers under one or outside the checkout.
 
-The rest of what is built is a library with tests, not yet reachable from
-the `geese` command (one piece has an example program to run by hand,
-below): the records and the walk from any tool call back to the
-words that asked for it, the user's rules and signed approvals, a peer's
-desks (a repo and key for each audience, with readers as signed records),
-a verified copy of another peer's repo that recovers by itself, and the
-code that brings up a peer's WireGuard interface and serves its repos on
-the address inside it, the one hop that speaks MCP (a client that
-starts a server, lists its tools and calls them, keeping what the server
-said whole), and the service peer itself: it publishes a server's tools
-as records, runs a call only when the user's rules as they stand allow
-it, and ends every call it decides in one signed record, a result or a
-refusal. Change `allow` to `block` in the rules, or delete them, and the
-next call is refused. The model peer is built the same way: it reads
-requests from the concierge's repo, shows the model the conversation as
-the records hold it, and writes the model's proposal as a signed record
-that runs nothing. It speaks to any endpoint with the chat completions
-protocol, a local model served by Ollama or llama.cpp included, and to a
-rule-following stand-in that needs no model at all. The concierge is
-built too: it reads the user's asks, asks the model, checks that every
-tool call the model proposes is for a tool it was shown, and only then
-writes a call for each. It carries the results and the refusals back to
-the model, and says in a record how each ask stands. It keeps no
-state of its own, so it can be stopped and started in the middle of
-anything. In the tests an ask becomes an answer across four peers, and
-the call made on the way walks back to the words. The user's own peer
-is the fifth part: it signs the asks, the rules and each approval,
-follows the other peers, and keeps a proof of every record it reads in
-a folder of its own. A call walks back to the words from that folder
-alone, with every other peer switched off and after the call itself was
-deleted. The dashboard's side of the user's peer is built as a small
-JSON interface, served to the machine it runs on and to nothing else:
-ask, take back, sign a service's rules or delete them (which stops the
-service), approve or deny one call, and walk a call back. It checks that a request is for its own address and from its own
-page, because loopback is every page open in the browser. What is not
-built yet is the page itself, and the one command that starts it all. A small MCP server
-with harmless tools and no login (`standin-mcp`) is built beside `geese`
-for tests and for trying things with nothing to sign up for.
-[FINDINGS.md](FINDINGS.md) says what each of those showed.
+Running a peer is one more, with a config file that says which peer it
+is:
 
-One thing does run end to end, in containers: three peers on a real
-WireGuard tunnel, where the reader a host admits reads its repo, a peer
-nobody admitted gets no answer, and an evicted reader is cut off.
+```bash
+geese run --config /etc/geese/concierge.toml
+```
+
+```toml
+name = "concierge"
+role = "concierge"            # user, concierge, model or service
+state = "/state"              # this peer's keys and repos
+cards = "/cards"              # shared by the peers of the install
+
+[tunnel]
+interface = "wg0"
+port = 51820                              # WireGuard, UDP
+endpoint = "concierge.example.com:51820"  # where the other peers send to
+serve_port = 2583                         # repos, inside the tunnel only
+
+[peers]                       # the other peers, by the names on their cards
+user = "me"
+model = "model"
+services = ["time", "fetch"]
+```
+
+Nothing in the file has a default that names a place, and nothing in it
+is secret: a peer mints its keys the first time it starts. The peers are
+introduced by what is public. Each writes a card (its DID, its WireGuard
+public key, where to send to, and the DID of each desk it keeps) to the
+folder they share, and reads the cards of the peers its config names. The
+first card read for a name is pinned, and a card that later says another
+key under that name is refused. The other roles have one table more:
+`[dashboard]` (a loopback address to listen on and a folder for the
+archive) for the user's peer, `[model]` (an endpoint and a model's name,
+or `kind = "rote"` for the stand-in) for a model peer, and `[server]`
+(the MCP server's command line) for a service peer. `geese run` brings
+up the peer's WireGuard interface, so it needs `CAP_NET_ADMIN` and
+nothing else; in a container, drop every other capability.
+
+A whole install runs end to end this way, in containers: the user's
+peer, the concierge, a model peer and a service peer, each started from
+its config file on a real WireGuard tunnel. The test does what a user
+does, through the user's peer: signs rules, asks, approves the call by
+signing it, reads the answer, walks the call back to the words, then
+blocks the tool and watches the next call be refused.
+
+```bash
+tests/install/run.sh
+```
+
+A second test is about the tunnel alone: three peers, where the reader a
+host admits reads its repo, a peer nobody admitted gets no answer, and
+an evicted reader is cut off.
 
 ```bash
 tests/tunnel/run.sh
 ```
 
-It needs Docker with Compose and a Linux kernel with WireGuard. The
-containers, their network and their volume are removed when it is done;
-the image it built stays in Docker.
+Both need Docker with Compose and a Linux kernel with WireGuard, and the
+first needs `jq`. The containers, their networks and their volumes are
+removed when a test is done; the images it built stay in Docker.
+
+What a user does today, they do through a small JSON interface on the
+user's peer, served to the machine it runs on and to nothing else: ask,
+take back, sign a service's rules or delete them (which stops the
+service), approve or deny one call, and walk a call back. It checks that
+a request is for its own address and from its own page, because loopback
+is every page open in the browser. What is not built yet is the page
+itself, the login page a service peer serves for an MCP server that
+wants one, and `geese add` with the one command that starts it all. The
+model peer speaks to any endpoint with the chat completions protocol, a
+local model served by Ollama or llama.cpp included. A small MCP server
+with harmless tools and no login (`standin-mcp`) is built beside `geese`
+for tests and for trying things with nothing to sign up for.
+[FINDINGS.md](FINDINGS.md) says what building each part showed: where
+the peer design is plainly better, and every workaround.
 
 To see whether a model you run proposes tool calls, before any peer is
 put in front of it, ask it by hand. Put your own endpoint and model in

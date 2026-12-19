@@ -1,0 +1,286 @@
+//! A peer's config file: what is read from it, and what is refused.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a test fails by panicking"
+)]
+
+use std::time::Duration;
+
+use geese::config::{Config, ConfigError, ModelConfig, Role};
+
+const HEAD: &str = r#"
+state = "/state"
+cards = "/cards"
+
+[tunnel]
+interface = "wg0"
+port = 51820
+endpoint = "peer.example.com:51820"
+serve_port = 2583
+"#;
+
+fn file(top: &str, rest: &str) -> String {
+    format!("{top}\n{HEAD}\n{rest}")
+}
+
+fn refused(top: &str, rest: &str) -> String {
+    match Config::parse(&file(top, rest)) {
+        Err(error) => error.to_string(),
+        Ok(config) => panic!("it was taken: {config:?}"),
+    }
+}
+
+const USER: &str = r#"
+[peers]
+concierge = "concierge"
+model = "model"
+services = ["time", "fetch"]
+
+[dashboard]
+listen = "127.0.0.1:8080"
+archive = "/archive"
+"#;
+
+#[test]
+fn the_users_peer_is_read_whole() {
+    let config = Config::parse(&file("name = \"me\"\nrole = \"user\"", USER)).unwrap();
+    assert_eq!(config.name, "me");
+    assert_eq!(config.state.to_str(), Some("/state"));
+    assert_eq!(config.cards.to_str(), Some("/cards"));
+    assert_eq!(config.tunnel.interface, "wg0");
+    assert_eq!(config.tunnel.port, 51820);
+    assert_eq!(config.tunnel.endpoint, "peer.example.com:51820");
+    assert_eq!(config.tunnel.serve_port, 2583);
+    assert_eq!(config.role.name(), "user");
+    assert_eq!(config.role.peers(), ["concierge", "model", "time", "fetch"]);
+    let Role::User {
+        listen, archive, ..
+    } = &config.role
+    else {
+        panic!("{:?}", config.role);
+    };
+    assert_eq!(listen.to_string(), "127.0.0.1:8080");
+    assert_eq!(archive.to_str(), Some("/archive"));
+}
+
+#[test]
+fn the_concierge_has_limits_only_when_they_are_said() {
+    let peers = "[peers]\nuser = \"me\"\nmodel = \"model\"\nservices = [\"time\"]\n";
+    let top = "name = \"concierge\"\nrole = \"concierge\"";
+    let plain = Config::parse(&file(top, peers)).unwrap();
+    assert_eq!(plain.role.name(), "concierge");
+    assert_eq!(plain.role.peers(), ["me", "model", "time"]);
+    assert!(matches!(
+        plain.role,
+        Role::Concierge {
+            rounds: None,
+            starting_within: None,
+            ..
+        }
+    ));
+
+    let limits = format!("{peers}\n[concierge]\nrounds = 4\nstarting_within_seconds = 90\n");
+    let limited = Config::parse(&file(top, &limits)).unwrap();
+    let Role::Concierge {
+        rounds,
+        starting_within,
+        ..
+    } = limited.role
+    else {
+        panic!("not a concierge");
+    };
+    assert_eq!(rounds, Some(4));
+    assert_eq!(starting_within, Some(Duration::from_secs(90)));
+
+    let none = format!("{peers}\n[concierge]\nrounds = 0\n");
+    assert!(refused(top, &none).contains("rounds as 0"));
+    // no services at all is an install with nothing to call yet
+    let alone = "[peers]\nuser = \"me\"\nmodel = \"model\"\n";
+    assert_eq!(
+        Config::parse(&file(top, alone)).unwrap().role.peers(),
+        ["me", "model"]
+    );
+}
+
+#[test]
+fn a_model_peer_names_its_model_and_nothing_is_assumed() {
+    let peers = "[peers]\nuser = \"me\"\nconcierge = \"concierge\"\n";
+    let top = "name = \"model\"\nrole = \"model\"";
+    let openai = format!(
+        "{peers}\n[model]\nkind = \"openai\"\nendpoint = \"http://model.example.com/v1\"\n\
+         name = \"some-model\"\nkey_file = \"/run/key\"\nsystem = \"Be brief.\"\n\
+         patience_seconds = 300\n"
+    );
+    let config = Config::parse(&file(top, &openai)).unwrap();
+    assert_eq!(config.role.name(), "model");
+    assert_eq!(config.role.peers(), ["me", "concierge"]);
+    let Role::Model { model, .. } = config.role else {
+        panic!("not a model peer");
+    };
+    assert_eq!(
+        model,
+        ModelConfig::OpenAi {
+            endpoint: "http://model.example.com/v1".to_owned(),
+            name: "some-model".to_owned(),
+            key_file: Some("/run/key".into()),
+            system: Some("Be brief.".to_owned()),
+            patience: Duration::from_secs(300),
+        }
+    );
+
+    let rote = format!("{peers}\n[model]\nkind = \"rote\"\n");
+    let config = Config::parse(&file(top, &rote)).unwrap();
+    assert!(matches!(
+        config.role,
+        Role::Model {
+            model: ModelConfig::Rote,
+            ..
+        }
+    ));
+
+    // every part of a real model is the operator's to say
+    for (left_out, named) in [
+        ("endpoint", "no [model] endpoint"),
+        ("name", "no [model] name"),
+        ("patience_seconds", "no [model] patience_seconds"),
+    ] {
+        let without: String = openai
+            .lines()
+            .filter(|line| !line.starts_with(left_out))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert!(refused(top, &without).contains(named), "{left_out}");
+    }
+    let both = format!("{rote}endpoint = \"http://model.example.com/v1\"\n");
+    assert!(refused(top, &both).contains("asks no model"));
+    let other = format!("{peers}\n[model]\nkind = \"oracle\"\n");
+    assert!(refused(top, &other).contains("\"openai\" or \"rote\""));
+    assert!(refused(top, peers).contains("no [model] table"));
+}
+
+#[test]
+fn a_service_peer_names_its_server() {
+    let peers = "[peers]\nuser = \"me\"\nconcierge = \"concierge\"\n";
+    let top = "name = \"time\"\nrole = \"service\"";
+    let server = format!(
+        "{peers}\n[server]\ncommand = [\"some-server\", \"--flag\"]\npatience_seconds = 5\n\
+         [server.environment]\nZONE = \"UTC\"\n"
+    );
+    let config = Config::parse(&file(top, &server)).unwrap();
+    assert_eq!(config.role.name(), "service");
+    assert_eq!(config.role.peers(), ["me", "concierge"]);
+    let Role::Service { server, .. } = config.role else {
+        panic!("not a service peer");
+    };
+    assert_eq!(server.command, ["some-server", "--flag"]);
+    assert_eq!(server.environment["ZONE"], "UTC");
+    assert_eq!(server.patience, Some(Duration::from_secs(5)));
+
+    assert!(refused(top, peers).contains("no [server] table"));
+    for nothing in ["command = []", "command = [\"\"]"] {
+        let empty = format!("{peers}\n[server]\n{nothing}\n");
+        assert!(refused(top, &empty).contains("command as nothing"));
+    }
+}
+
+#[test]
+fn what_a_role_needs_is_asked_for_by_name() {
+    let top = "name = \"me\"\nrole = \"user\"";
+    let without = |line: &str| -> String {
+        USER.lines()
+            .filter(|kept| !kept.starts_with(line))
+            .map(|kept| format!("{kept}\n"))
+            .collect()
+    };
+    assert!(refused(top, &without("concierge")).contains("no concierge under [peers]"));
+    assert!(refused(top, &without("model")).contains("no model under [peers]"));
+    let no_page: String = USER.split("[dashboard]").next().unwrap().to_owned();
+    assert!(refused(top, &no_page).contains("no [dashboard] table"));
+
+    let concierge = "name = \"concierge\"\nrole = \"concierge\"";
+    assert!(refused(concierge, "[peers]\nmodel = \"model\"\n").contains("no user under [peers]"));
+}
+
+#[test]
+fn a_table_or_a_peer_another_role_reads_is_refused() {
+    // the user's tables on a concierge
+    let top = "name = \"concierge\"\nrole = \"concierge\"";
+    let said = refused(
+        top,
+        &USER.replace("concierge = \"concierge\"", "user = \"me\""),
+    );
+    assert!(said.contains("[dashboard] table"), "{said}");
+    assert!(said.contains("role = \"user\""), "{said}");
+
+    let user = "name = \"me\"\nrole = \"user\"";
+    let itself = USER.replace("[peers]", "[peers]\nuser = \"other\"");
+    assert!(refused(user, &itself).contains("names a user under [peers]"));
+    let concierge = "[peers]\nuser = \"me\"\nmodel = \"model\"\nconcierge = \"other\"\n";
+    assert!(refused(top, concierge).contains("names a concierge under [peers]"));
+
+    let peers = "[peers]\nuser = \"me\"\nconcierge = \"concierge\"\n";
+    let rote = "[model]\nkind = \"rote\"\n";
+    let model = "name = \"model\"\nrole = \"model\"";
+    for (extra, named) in [
+        ("model = \"other\"\n", "names a model under [peers]"),
+        ("services = [\"time\"]\n", "names services under [peers]"),
+    ] {
+        assert!(refused(model, &format!("{peers}{extra}{rote}")).contains(named));
+        let service = "name = \"time\"\nrole = \"service\"";
+        let server = "[server]\ncommand = [\"some-server\"]\n";
+        assert!(refused(service, &format!("{peers}{extra}{server}")).contains(named));
+    }
+}
+
+#[test]
+fn names_are_plain_and_every_peer_has_its_own() {
+    let said = refused("name = \"Me\"\nrole = \"user\"", USER);
+    assert!(said.contains("names this peer \"Me\""), "{said}");
+    let top = "name = \"me\"\nrole = \"user\"";
+    let shouting = USER.replace("\"time\"", "\"Time Server\"");
+    assert!(refused(top, &shouting).contains("names a peer \"Time Server\""));
+    let twice = USER.replace("\"fetch\"", "\"time\"");
+    assert!(refused(top, &twice).contains("names \"time\" twice"));
+    let itself = USER.replace("\"fetch\"", "\"me\"");
+    assert!(refused(top, &itself).contains("names \"me\" twice"));
+    let shared = USER.replace("model = \"model\"", "model = \"concierge\"");
+    assert!(refused(top, &shared).contains("names \"concierge\" twice"));
+}
+
+#[test]
+fn a_file_that_is_not_a_config_says_what_is_wrong() {
+    let top = "name = \"me\"\nrole = \"user\"";
+    assert!(refused("name = \"me\"\nrole = \"butler\"", USER).contains("role as \"butler\""));
+    // a key nothing reads is a typo to be told about, never ignored
+    let typo = USER.replace("listen", "lisen");
+    assert!(refused(top, &typo).contains("lisen"));
+    let extra = format!("{USER}\n[extras]\nthing = 1\n");
+    assert!(refused(top, &extra).contains("extras"));
+    for endpoint in ["peer.example.com", ":51820", "peer.example.com:port"] {
+        let head = file(top, USER).replace("peer.example.com:51820", endpoint);
+        let said = Config::parse(&head).unwrap_err().to_string();
+        assert!(said.contains("it is host:port"), "{said}");
+    }
+    assert!(matches!(
+        Config::parse("not = [toml"),
+        Err(ConfigError::Parse(_))
+    ));
+    // nothing has a default: a file with no tunnel is no config
+    let said = Config::parse("name = \"me\"\nrole = \"user\"\nstate = \"/s\"\ncards = \"/c\"\n");
+    assert!(said.unwrap_err().to_string().contains("tunnel"));
+}
+
+#[test]
+fn a_config_is_read_from_a_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("peer.toml");
+    std::fs::write(&path, file("name = \"me\"\nrole = \"user\"", USER)).unwrap();
+    assert_eq!(Config::read(&path).unwrap().name, "me");
+
+    let missing = folder.path().join("none.toml");
+    let said = Config::read(&missing).unwrap_err().to_string();
+    assert!(said.contains("none.toml"), "{said}");
+    assert!(said.contains("cannot be read"), "{said}");
+}

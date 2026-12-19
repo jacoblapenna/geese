@@ -1,0 +1,20 @@
+# One peer of the install tests/install/run.sh boots. The names here are
+# the containers' own, on a network made for the test.
+name = "standin"
+role = "service"
+state = "/state"
+cards = "/cards"
+
+[tunnel]
+interface = "wg0"
+port = 51820
+endpoint = "standin:51820"
+serve_port = 2583
+
+[peers]
+user = "me"
+concierge = "concierge"
+
+# the stand-in MCP server: harmless tools and no login
+[server]
+command = ["standin-mcp"]

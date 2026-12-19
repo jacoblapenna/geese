@@ -1,0 +1,39 @@
+# A whole install on one network, for tests/install/run.sh: the user's
+# peer, the concierge, a model peer and one service peer, each run from
+# its config file with `geese run`.
+name: geese-install-test
+
+x-peer: &peer
+  build: {context: ../.., target: install-test}
+  image: geese-install-test
+  # a peer configures its own WireGuard interface, and that is all the
+  # privilege it has: every other capability Docker would give is dropped
+  cap_drop: [ALL]
+  cap_add: [NET_ADMIN]
+  security_opt: ["no-new-privileges:true"]
+  # the tunnel's addresses are IPv6, which Docker turns off by default
+  sysctls: {net.ipv6.conf.all.disable_ipv6: 0}
+  init: true
+  command: [run, --config, /config.toml]
+
+services:
+  me:
+    <<: *peer
+    hostname: me
+    volumes: [cards:/cards, ./me.toml:/config.toml:ro]
+  concierge:
+    <<: *peer
+    hostname: concierge
+    volumes: [cards:/cards, ./concierge.toml:/config.toml:ro]
+  model:
+    <<: *peer
+    hostname: model
+    volumes: [cards:/cards, ./model.toml:/config.toml:ro]
+  standin:
+    <<: *peer
+    hostname: standin
+    volumes: [cards:/cards, ./standin.toml:/config.toml:ro]
+
+volumes:
+  # what the peers tell one another: public facts only
+  cards: {}

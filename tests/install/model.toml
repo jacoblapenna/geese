@@ -1,0 +1,20 @@
+# One peer of the install tests/install/run.sh boots. The names here are
+# the containers' own, on a network made for the test.
+name = "model"
+role = "model"
+state = "/state"
+cards = "/cards"
+
+[tunnel]
+interface = "wg0"
+port = 51820
+endpoint = "model:51820"
+serve_port = 2583
+
+[peers]
+user = "me"
+concierge = "concierge"
+
+# the stand-in that proposes the tool the user names: no model to download
+[model]
+kind = "rote"

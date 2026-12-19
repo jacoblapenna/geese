@@ -10,14 +10,17 @@
 //! service's token never leaves the one container that uses it.
 
 pub mod archive;
+pub mod cards;
 pub mod clock;
 pub mod concierge;
+pub mod config;
 pub mod custody;
 pub mod dashboard;
 pub mod host;
 pub mod identity;
 pub mod inference;
 pub mod mcp;
+pub mod peer;
 pub mod records;
 pub mod rules;
 pub mod serve;
