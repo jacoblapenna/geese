@@ -16,7 +16,7 @@
 
 mod common;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::Wire;
@@ -41,7 +41,7 @@ use geese::rules::{
     Approval, Caller, MODE_ALLOW, MODE_ASK, MODE_BLOCK, RULES_KEY, Refusal, Rules, ToolRule,
 };
 use geese::service::Service;
-use geese::watch::{Pace, Watch};
+use geese::watch::{Following, Pace, Watch};
 use tokio::task::JoinHandle;
 
 const WORDS: &str = r#"Please echo {"text": "honk"} for me."#;
@@ -140,6 +140,8 @@ struct Cast {
     model_key: String,
     proposals: RepoHandle,
     seats: Vec<Seat>,
+    /// How each running service peer's reading of its calls is going.
+    reading: Mutex<Vec<tokio::sync::watch::Receiver<Following>>>,
 }
 
 async fn open(folder: &tempfile::TempDir, name: &str) -> (Host, Reader) {
@@ -198,6 +200,7 @@ impl Cast {
             model_key: model_reads.wg_public_key,
             proposals,
             seats,
+            reading: Mutex::default(),
         }
     }
 
@@ -243,6 +246,7 @@ impl Cast {
         for seat in &self.seats {
             let (wire, _) = Wire::new(&self.concierge, &seat.key, seat.work.did());
             let calls = Watch::start(seat.work.did(), wire, None, quick()).unwrap();
+            self.reading.lock().unwrap().push(calls.changes());
             let (wire, _) = Wire::new(&self.user, &seat.key, seat.control.did());
             let state = self.folder.path().join(&seat.name);
             let control =
@@ -348,6 +352,18 @@ impl Cast {
 
     async fn first_call(&self, seat: usize) -> (Ref, Call) {
         wait_for("a call", async || self.calls(seat).await.into_iter().next()).await
+    }
+
+    /// Wait until a service peer has read the concierge's calls as they
+    /// are now, a deletion included.
+    async fn calls_read(&self, seat: usize) {
+        let now = self.seats[seat].work.repo().await.rev().to_owned();
+        let reading = self.reading.lock().unwrap()[seat].clone();
+        wait_for("the service to read its calls", async || {
+            let held = reading.borrow().held.clone()?;
+            (held.rev == now).then_some(())
+        })
+        .await;
     }
 
     /// The user answers a call.
@@ -572,7 +588,9 @@ async fn an_ask_taken_back_stops_and_its_waiting_call_is_deleted() {
     assert_eq!(work.state, STATE_STOPPED);
     assert_eq!(work.detail, "the user took the ask back");
     assert!(cast.calls(0).await.is_empty());
-    // an approval that arrives now approves nothing
+    // an approval that arrives once the service has seen the call go
+    // approves nothing
+    cast.calls_read(0).await;
     cast.approve(0, &call).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let desk = cast.seats[0].desk.repo().await;
@@ -741,6 +759,7 @@ async fn work_stopped_at_the_limit_leaves_no_call_waiting() {
     let work = cast.ended(&ask).await;
     assert_eq!(work.state, STATE_STOPPED);
     assert!(cast.calls(0).await.is_empty());
+    cast.calls_read(0).await;
     cast.approve(0, &call).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let desk = cast.seats[0].desk.repo().await;

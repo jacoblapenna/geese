@@ -296,9 +296,11 @@ It cannot decide a call runs. It writes a call record, and the service
 peer decides from the user's rules. It checks every call a proposal
 asks for before it writes any, so a proposal that names one tool the
 model was not shown makes no call at all. And when the user deletes an
-ask, the concierge deletes the calls of that ask nobody has answered:
-an approval that arrives afterwards approves a record that is no
-longer there, and the service peer runs nothing.
+ask, or the work is stopped for any other reason, the concierge
+deletes the calls of that ask nobody has answered. Once the service
+peer has read the deletion, an approval approves a record that is no
+longer there, and the service peer runs nothing. An approval that
+gets there first is an approval of a call that was still asked for.
 
 For each ask it writes one record in a repo the user reads: working
 and on what, done with the address of the proposal that is the answer,

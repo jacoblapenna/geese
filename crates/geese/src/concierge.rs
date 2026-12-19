@@ -28,8 +28,8 @@
 //!   in a repo the user reads: working, done with the proposal that is
 //!   the answer, or stopped and why.
 //! - **An ask taken back stops.** When the user deletes an ask, its work
-//!   is stopped and the calls nobody has answered are deleted, so an
-//!   approval that arrives later approves nothing.
+//!   is stopped and the calls nobody has answered are deleted. Once the
+//!   service peer has read that, an approval approves nothing.
 //! - **Stopped work leaves nothing waiting.** However work is stopped,
 //!   its calls that nobody has answered are deleted too.
 //! - **It does not start old work.** An ask older than a set age that
