@@ -3,7 +3,6 @@
 name = "me"
 role = "user"
 state = "/state"
-cards = "/cards"
 
 [tunnel]
 interface = "wg0"
@@ -11,9 +10,15 @@ port = 51820
 endpoint = "me:51820"
 serve_port = 2583
 
+# the names are this peer's own for them; where each one's page is says
+# where it is connected
 [peers]
 model = "model"
 services = ["standin"]
+
+[pages]
+model = "http://127.0.0.1:8101/"
+standin = "http://127.0.0.1:8102/"
 
 [dashboard]
 listen = "127.0.0.1:8080"

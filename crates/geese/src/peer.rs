@@ -3,12 +3,14 @@
 //! Every role is the same few steps, and this is where they are taken:
 //!
 //! 1. **Open the desks** the role keeps, evict every reader of a desk
-//!    the config no longer names, and write this peer's
-//!    [card](crate::cards).
-//! 2. **Wait for the cards** of the peers the config names, and pin
-//!    them.
-//! 3. **Admit** to each desk exactly the peers that role lets read it,
-//!    and evict any reader the config no longer explains.
+//!    the config no longer names, and serve this peer's own page: the
+//!    user's [front door](crate::door), or the [page](crate::page) a
+//!    model peer or a service peer is connected on.
+//! 2. **Wait to be connected** ([`connect`](crate::connect)). The
+//!    user's peer waits for the model and every service; a model peer
+//!    or a service peer waits for the one user's peer.
+//! 3. **Admit** to each desk exactly the peer it is kept for, and evict
+//!    any reader that is not connected.
 //! 4. **Reach** the peers this one reads from, and watch their desks.
 //! 5. **Do the role's work**: a model peer's inference, a service
 //!    peer's MCP server, or the user's pen, archive, dashboard and
@@ -19,7 +21,10 @@
 //! model, and hands each call to the gate ([`crate::gate`]), which
 //! writes it for the service only if the user's rules let it through.
 //! A model peer and a service peer read
-//! from the user's peer and from nobody else.
+//! from the user's peer and from nobody else. Each knows of that one
+//! peer, by what it was handed on its own page, and is told no name for
+//! it. Disconnected there, it evicts its reader and waits to be
+//! connected again.
 //!
 //! Who reads which desk is fixed here and is the same in every install:
 //!
@@ -32,9 +37,9 @@
 //! | model   | `proposals`       | what the model proposed       | user         |
 //! | service | `service`         | its tools, answers and status | user         |
 //!
-//! A service peer whose MCP server needs a credential also serves a
-//! page of its own ([`login`](crate::login)) and stands by, offering no
-//! tools, until what the server needs has been typed there.
+//! A service peer whose MCP server needs a credential stands by,
+//! offering no tools, until what the server needs has been typed on its
+//! page.
 //!
 //! Every repo is private to a pair of peers, or to the user's peer
 //! alone. No service can see that another one is there.
@@ -43,6 +48,7 @@
 //! peer stands on. A running peer stands on its tunnel
 //! ([`Tunnelled`]); a test stands its peers on something in-process.
 
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -54,14 +60,15 @@ use thiserror::Error;
 use tokio::task::JoinHandle;
 
 use crate::archive::{Archive, ArchiveError};
-use crate::cards::{Card, CardError, Cards};
 use crate::concierge::{Concierge, ConciergeError};
 use crate::config::{Config, ModelConfig, Role, ServerConfig};
-use crate::dashboard::{self, Dashboard, DashboardError, ServiceView, Views};
+use crate::connect::{ConnectError, Connections, Hello, USER};
+use crate::dashboard::{Dashboard, DashboardError, ServiceView, Views};
+use crate::door::{self, Door};
 use crate::host::{Host, HostError, Reader};
 use crate::inference::{Inference, InferenceError, ModelError, OpenAi, Rote};
-use crate::login::{self, LoginError, Secrets};
 use crate::mcp::{McpError, Program, Stdio};
+use crate::page::{self, Accept, PageError, Secrets};
 use crate::service::{self, Service, ServiceError};
 use crate::shelf::Shelf;
 use crate::tunnel::{self, TunnelError};
@@ -105,9 +112,9 @@ pub enum PeerError {
     /// A desk could not be opened, or a reader admitted or evicted.
     #[error(transparent)]
     Host(#[from] HostError),
-    /// A card could not be written, read or believed.
+    /// What this peer was handed by another could not be kept or read.
     #[error(transparent)]
-    Card(#[from] CardError),
+    Connect(#[from] ConnectError),
     /// Another peer's tunnel key is not one.
     #[error(transparent)]
     Tunnel(#[from] TunnelError),
@@ -134,10 +141,10 @@ pub enum PeerError {
         /// What the file system said.
         source: std::io::Error,
     },
-    /// A service peer's own page could not be served, or what was typed
-    /// on it could not be read.
+    /// A peer's own page could not be served, or what was typed on it
+    /// could not be read.
     #[error(transparent)]
-    Login(#[from] LoginError),
+    Page(#[from] PageError),
     /// The MCP server could not be started.
     #[error("the MCP server could not be started: {0}")]
     Server(#[from] McpError),
@@ -160,12 +167,13 @@ pub trait Ground {
     /// What reads one repo.
     type Source: FrameSource + 'static;
 
-    /// A source for the repo of `did`, served by the peer `card` names.
+    /// A source for the repo `peer` keeps for this one, served by
+    /// `peer`.
     ///
     /// # Errors
     ///
-    /// When the card does not say where that peer serves.
-    fn source(&self, card: &Card, did: &str) -> Result<Self::Source, PeerError>;
+    /// When the hello does not say where that peer serves.
+    fn source(&self, peer: &Hello) -> Result<Self::Source, PeerError>;
 }
 
 /// The ground a running peer stands on: every repo is read inside the
@@ -176,9 +184,9 @@ pub struct Tunnelled;
 impl Ground for Tunnelled {
     type Source = WebSocketSource;
 
-    fn source(&self, card: &Card, did: &str) -> Result<WebSocketSource, PeerError> {
-        let at = tunnel::serves_at(&card.wg_public_key, card.serve_port)?;
-        Ok(tunnel::source(at, did))
+    fn source(&self, peer: &Hello) -> Result<WebSocketSource, PeerError> {
+        let at = tunnel::serves_at(&peer.wg_public_key, peer.serve_port)?;
+        Ok(tunnel::source(at, &peer.repo))
     }
 }
 
@@ -188,9 +196,6 @@ impl Ground for Tunnelled {
 pub struct Tempo {
     /// How every watch paces itself.
     pub pace: Pace,
-    /// How often the shared folder is looked in for a card not there
-    /// yet.
-    pub cards: Duration,
     /// How often the interface is made to match the desks' readers
     /// again.
     pub reconcile: Duration,
@@ -200,20 +205,37 @@ impl Default for Tempo {
     fn default() -> Tempo {
         Tempo {
             pace: Pace::default(),
-            cards: Duration::from_secs(1),
             reconcile: Duration::from_secs(60),
         }
     }
 }
 
-/// A peer with its desks open and its card written, not yet doing its
-/// role's work.
+/// A peer with its desks open and its own page served, not yet doing
+/// its role's work.
 #[derive(Debug)]
 pub struct Peer {
     config: Config,
+    seat: Seat,
+    desks: BTreeMap<String, String>,
+    front: Front,
+    secrets: Option<Secrets>,
+}
+
+/// The page a peer serves: the user's front door, or the page a model
+/// peer or a service peer is connected on.
+#[derive(Debug)]
+enum Front {
+    Door(door::Serving),
+    Page(page::Serving),
+}
+
+/// What a peer's work is done with: its state folder, its desks and
+/// what it was handed.
+#[derive(Debug, Clone)]
+struct Seat {
+    state: PathBuf,
     host: Arc<Host>,
-    cards: Cards,
-    card: Card,
+    connections: Connections,
 }
 
 /// A peer doing its role's work. Dropping it stops the work.
@@ -221,23 +243,43 @@ pub struct Peer {
 pub struct Running {
     work: JoinHandle<PeerError>,
     reconciling: JoinHandle<()>,
-    dashboard: Option<dashboard::Serving>,
-    login: Option<login::Serving>,
+    front: Front,
+}
+
+/// What a model peer or a service peer does for the user's peer it is
+/// connected to.
+enum Job {
+    Model(ModelConfig),
+    Service {
+        program: Program,
+        secrets: Option<Secrets>,
+        page: String,
+    },
+}
+
+impl Job {
+    /// The desk the job keeps.
+    fn desk(&self) -> &'static str {
+        match self {
+            Job::Model(_) => PROPOSALS,
+            Job::Service { .. } => SERVICE,
+        }
+    }
 }
 
 /// A service peer whose server needs a credential: it stands by until
 /// every one is typed on its page, runs the server with them, and
 /// starts the server again whenever one is replaced or forgotten.
-struct LoggedIn {
+struct LoggedIn<'a> {
     desk: RepoHandle,
-    program: Program,
-    secrets: Secrets,
-    page: String,
-    state: PathBuf,
-    say: Say,
+    program: &'a Program,
+    secrets: &'a Secrets,
+    page: &'a str,
+    state: &'a std::path::Path,
+    say: &'a Say,
 }
 
-impl LoggedIn {
+impl LoggedIn<'_> {
     async fn run(self, mut calls: Watch) -> Result<Infallible, PeerError> {
         let mut changes = self.secrets.changes();
         loop {
@@ -247,13 +289,13 @@ impl LoggedIn {
             let needs = if missing.is_empty() {
                 // the server that ran before is gone: so are the tools
                 // it offered, before the next one is waited for
-                service::stand_by(&self.desk, &self.page, "its server is starting").await?;
+                service::stand_by(&self.desk, self.page, "its server is starting").await?;
                 let mut program = self.program.clone();
                 program.environment.extend(self.secrets.kept()?);
                 match Stdio::start(&program).await {
                     Ok(server) => {
-                        let service = Service::new(self.desk.clone(), server, calls, &self.state);
-                        let mut service = service.with_login(&self.page);
+                        let service = Service::new(self.desk.clone(), server, calls, self.state);
+                        let mut service = service.with_login(self.page);
                         tokio::select! {
                             stopped = service.run_here() => return Err(stopped.into()),
                             _ = changes.changed() => {}
@@ -284,7 +326,7 @@ impl LoggedIn {
                     missing.join(", ")
                 )
             };
-            service::stand_by(&self.desk, &self.page, &needs).await?;
+            service::stand_by(&self.desk, self.page, &needs).await?;
             if changes.changed().await.is_err() {
                 return Err(PeerError::Ended("the service's page stopped".to_owned()));
             }
@@ -296,14 +338,20 @@ impl Running {
     /// Where the dashboard is served, when this is the user's peer.
     #[must_use]
     pub fn dashboard(&self) -> Option<std::net::SocketAddr> {
-        self.dashboard.as_ref().map(dashboard::Serving::at)
+        match &self.front {
+            Front::Door(door) => Some(door.at()),
+            Front::Page(_) => None,
+        }
     }
 
-    /// Where this service peer's own page is served, when its server
-    /// needs a credential.
+    /// Where this peer's own page is served, when it is a model peer or
+    /// a service peer.
     #[must_use]
-    pub fn login(&self) -> Option<std::net::SocketAddr> {
-        self.login.as_ref().map(login::Serving::at)
+    pub fn page(&self) -> Option<std::net::SocketAddr> {
+        match &self.front {
+            Front::Door(_) => None,
+            Front::Page(page) => Some(page.at()),
+        }
     }
 
     /// Wait for the role's work to stop, and answer with why. A peer's
@@ -325,14 +373,14 @@ impl Drop for Running {
 }
 
 impl Peer {
-    /// Open the desks the config's role keeps on `host`, and write this
-    /// peer's card.
+    /// Open the desks the config's role keeps on `host`, and serve this
+    /// peer's own page: where it is connected.
     ///
     /// # Errors
     ///
-    /// When a desk cannot be opened or the card cannot be written.
+    /// When a desk cannot be opened or the page cannot be served.
     pub async fn open(config: Config, host: Arc<Host>) -> Result<Peer, PeerError> {
-        let desks: Vec<String> = match &config.role {
+        let names: Vec<String> = match &config.role {
             // the user's peer is the concierge too: it keeps a main
             // repo and how each ask stands for itself alone, a repo of
             // requests for the model, and for each service one repo of
@@ -347,94 +395,169 @@ impl Peer {
             Role::Model { .. } => vec![PROPOSALS.to_owned()],
             Role::Service { .. } => vec![SERVICE.to_owned()],
         };
-        let mut card = Card {
-            name: config.name.clone(),
-            role: config.role.name().to_owned(),
-            did: host.did().to_owned(),
-            wg_public_key: host.wg_public_key()?,
-            endpoint: config.tunnel.endpoint.clone(),
-            serve_port: config.tunnel.serve_port,
-            desks: std::collections::BTreeMap::new(),
-        };
         // a desk kept from an earlier config, for a peer this one no
         // longer names, is read by nobody from here on
         for kept in host.desks().into_keys() {
-            if desks.contains(&kept) {
+            if names.contains(&kept) {
                 continue;
             }
             for reader in host.readers(&kept).await? {
                 host.evict(&kept, &reader.did).await?;
             }
         }
-        for desk in desks {
+        let mut desks = BTreeMap::new();
+        for desk in names {
             let did = host.desk(&desk).await?.did().to_owned();
-            card.desks.insert(desk, did);
+            desks.insert(desk, did);
         }
-        let cards = Cards::new(&config.cards, &config.state);
-        cards.write(&card)?;
-        Ok(Peer {
-            config,
+        let seat = Seat {
+            state: config.state.clone(),
+            connections: Connections::open(&config.state),
             host,
-            cards,
-            card,
-        })
-    }
-
-    /// This peer's own card, as it wrote it.
-    #[must_use]
-    pub fn card(&self) -> &Card {
-        &self.card
-    }
-
-    /// Wait for the other peers' cards, admit and reach them, and start
-    /// the role's work.
-    ///
-    /// # Errors
-    ///
-    /// When a card is wrong or has changed, a reader cannot be admitted,
-    /// or what the role needs (its model, its MCP server, its archive,
-    /// its dashboard's address) cannot be had.
-    pub async fn start<G: Ground>(
-        self,
-        ground: &G,
-        tempo: Tempo,
-        say: Say,
-    ) -> Result<Running, PeerError> {
-        let mut dashboard = None;
-        let mut login_page = None;
-        let me = self.config.name.as_str();
-        let work = match &self.config.role {
+        };
+        let connections = seat.connections.clone();
+        let name = config.name.as_str();
+        let hello = |desk: &str| hello(&config, &seat.host, &desks, desk);
+        let mut secrets = None;
+        let front = match &config.role {
             Role::User {
                 model,
                 services,
+                pages,
                 listen,
+                ..
+            } => {
+                let seat_of = |name: &String, role, desk: String| {
+                    Ok::<_, PeerError>(door::Seat {
+                        name: name.clone(),
+                        role,
+                        page: pages.get(name).cloned().unwrap_or_default(),
+                        hello: hello(&desk)?,
+                    })
+                };
+                let mut seats = vec![seat_of(model, "model", requests_desk(model))?];
+                for service in services {
+                    seats.push(seat_of(service, "service", calls_desk(service))?);
+                }
+                let door = Door {
+                    name: name.to_owned(),
+                    did: seat.host.did().to_owned(),
+                    seats,
+                    connections,
+                };
+                Front::Door(door::serve(door, *listen).await?)
+            }
+            Role::Model { page, .. } => {
+                let hello = hello(PROPOSALS)?;
+                let accept = Accept { connections, hello };
+                Front::Page(page::serve(name, "model", accept, None, *page).await?)
+            }
+            Role::Service { page, login, .. } => {
+                let typed = login.as_ref();
+                let typed = typed.map(|login| Secrets::open(&seat.state, &login.secrets));
+                secrets = typed.transpose()?;
+                let hello = hello(SERVICE)?;
+                let accept = Accept { connections, hello };
+                let typed = secrets.clone();
+                Front::Page(page::serve(name, "service", accept, typed, *page).await?)
+            }
+        };
+        Ok(Peer {
+            config,
+            seat,
+            desks,
+            front,
+            secrets,
+        })
+    }
+
+    /// This peer's hello, as it is handed to the peer the desk `desk`
+    /// is kept for.
+    ///
+    /// # Errors
+    ///
+    /// When the tunnel's key cannot be read, or this peer keeps no such
+    /// desk.
+    pub fn hello(&self, desk: &str) -> Result<Hello, PeerError> {
+        hello(&self.config, &self.seat.host, &self.desks, desk)
+    }
+
+    /// What this peer was handed by the peers it is connected to.
+    #[must_use]
+    pub fn connections(&self) -> &Connections {
+        &self.seat.connections
+    }
+
+    /// Where this peer's own page is served: the front door of the
+    /// user's peer, or the page a model peer or a service peer is
+    /// connected on.
+    #[must_use]
+    pub fn page(&self) -> std::net::SocketAddr {
+        match &self.front {
+            Front::Door(door) => door.at(),
+            Front::Page(page) => page.at(),
+        }
+    }
+
+    /// Do the role's work. The user's peer first waits until the model
+    /// and every service are connected; a model peer or a service peer
+    /// starts at once, and works whenever a user's peer is connected.
+    ///
+    /// # Errors
+    ///
+    /// When what was handed over cannot be read, a reader cannot be
+    /// admitted, or what the role needs (its model, its archive) cannot
+    /// be had.
+    pub async fn start<G>(self, ground: G, tempo: Tempo, say: Say) -> Result<Running, PeerError>
+    where
+        G: Ground + Send + Sync + 'static,
+        G::Source: Send,
+    {
+        let Peer {
+            config,
+            seat,
+            front,
+            secrets,
+            ..
+        } = self;
+        let at = match &front {
+            Front::Door(door) => door.at(),
+            Front::Page(page) => page.at(),
+        };
+        let work = match &config.role {
+            Role::User {
+                model,
+                services,
                 archive,
                 rounds,
                 starting_within,
+                ..
             } => {
-                let model = self.meet(model, "model", &[PROPOSALS], tempo, &say).await?;
+                say(&format!(
+                    "the model and each service are connected at http://{at}/connect"
+                ));
+                let thinker = seat.meet(model, "model", &say).await?;
                 // read by this peer alone: the main repo, where the
                 // user asks and says what each service may do, and how
                 // the work on each ask stands
-                let main = self.desk(MAIN, &[]).await?;
-                let report = self.desk(REPORT, &[]).await?;
-                let named = requests_desk(&model.name);
-                let requests = self.desk(&named, &[&model]).await?;
+                let main = seat.desk(MAIN, &[]).await?;
+                let report = seat.desk(REPORT, &[]).await?;
+                let requests = seat.desk(&requests_desk(model), &[&thinker]).await?;
                 let archive = Archive::open(archive)?;
                 let mut user = User::new(main.clone(), archive.clone());
                 let mut seats = Vec::new();
                 for name in services {
-                    let service = self.meet(name, "service", &[SERVICE], tempo, &say).await?;
-                    let calls = self.desk(&calls_desk(name), &[&service]).await?;
-                    user = user.with_service(name, desk_of(&service, SERVICE));
-                    seats.push((service, calls));
+                    let service = seat.meet(name, "service", &say).await?;
+                    let calls = seat.desk(&calls_desk(name), &[&service]).await?;
+                    user = user.with_service(name, &service.repo);
+                    seats.push((name, service, calls));
                 }
                 let asked = user.asked();
                 // the loop that works on the asks: the concierge. It
                 // reads this peer's own repos where they are kept, and
                 // files what it writes in the same archive
                 let own = |desk: &RepoHandle| Shelf::Own(desk.clone(), asked.clone());
-                let proposals = self.watch(ground, &model, PROPOSALS, tempo)?;
+                let proposals = seat.watch(&ground, &thinker, tempo)?;
                 let mut concierge = Concierge::new(
                     main,
                     asked.clone(),
@@ -443,24 +566,23 @@ impl Peer {
                     proposals,
                 );
                 concierge = concierge.filing(archive).deciding_with(user.deciding());
-                let follow = |card: &Card, desk: &str| -> Result<Watch, PeerError> {
-                    let did = desk_of(card, desk);
-                    Ok(user.follow(did, ground.source(card, did)?, tempo.pace)?)
+                let follow = |peer: &Hello| -> Result<Watch, PeerError> {
+                    Ok(user.follow(&peer.repo, ground.source(peer)?, tempo.pace)?)
                 };
                 let mut views = Views {
                     report: own(&report),
                     requests: own(&requests),
-                    proposals: follow(&model, PROPOSALS)?,
+                    proposals: follow(&thinker)?,
                     services: Vec::new(),
                 };
-                for (service, calls) in seats {
+                for (name, service, calls) in seats {
                     views.services.push(ServiceView {
-                        name: service.name.clone(),
+                        name: name.clone(),
                         work: own(&calls),
-                        service: follow(&service, SERVICE)?,
+                        service: follow(&service)?,
                     });
-                    let watch = self.watch(ground, &service, SERVICE, tempo)?;
-                    concierge = concierge.with_service(&service.name, calls, watch);
+                    let watch = seat.watch(&ground, &service, tempo)?;
+                    concierge = concierge.with_service(name, calls, watch);
                 }
                 if let Some(rounds) = rounds {
                     concierge = concierge.with_rounds(*rounds);
@@ -469,69 +591,31 @@ impl Peer {
                     concierge = concierge.starting_within(*age);
                 }
                 let page = Dashboard::new(Arc::new(user), views)?;
-                let serving = dashboard::serve(page, *listen).await?;
-                say(&format!("the dashboard is at http://{}", serving.at()));
-                dashboard = Some(serving);
+                if let Front::Door(door) = &front {
+                    door.open(page);
+                }
+                say(&format!("the dashboard is at http://{at}"));
                 tokio::spawn(async move { PeerError::from(concierge.run().await) })
             }
-            Role::Model { user, model } => {
-                let reads = requests_desk(me);
-                let user = self.meet(user, "user", &[&reads], tempo, &say).await?;
-                let desk = self.desk(PROPOSALS, &[&user]).await?;
-                let requests = self.watch(ground, &user, &reads, tempo)?;
-                match model {
-                    ModelConfig::Rote => {
-                        let inference = Inference::new(desk, Rote, requests);
-                        tokio::spawn(async move { PeerError::from(inference.run().await) })
-                    }
-                    ModelConfig::OpenAi { .. } => {
-                        let inference = Inference::new(desk, asked(model)?, requests);
-                        tokio::spawn(async move { PeerError::from(inference.run().await) })
-                    }
+            Role::Model { model, .. } => {
+                // a model that cannot be asked is said now, not when
+                // somebody connects
+                if matches!(model, ModelConfig::OpenAi { .. }) {
+                    asked(model)?;
                 }
+                let job = Job::Model(model.clone());
+                tokio::spawn(seat.clone().serve(job, ground, at, tempo, say.clone()))
             }
-            Role::Service {
-                user,
-                server,
-                login,
-            } => {
-                // the one repo this peer reads: the calls the user's
-                // peer wrote for it
-                let reads = calls_desk(me);
-                let user = self.meet(user, "user", &[&reads], tempo, &say).await?;
-                let desk = self.desk(SERVICE, &[&user]).await?;
-                let calls = self.watch(ground, &user, &reads, tempo)?;
-                let state = self.config.state.clone();
-                match login {
-                    None => {
-                        let server = Stdio::start(&program(server)).await?;
-                        let service = Service::new(desk, server, calls, &state);
-                        tokio::spawn(async move { PeerError::from(service.run().await) })
-                    }
-                    Some(login) => {
-                        let secrets = Secrets::open(&state, &login.secrets)?;
-                        let serving = login::serve(me, secrets.clone(), login.listen).await?;
-                        say(&format!("this service's own page is at {}", serving.page()));
-                        let work = LoggedIn {
-                            desk,
-                            program: program(server),
-                            secrets,
-                            page: serving.page(),
-                            state,
-                            say: say.clone(),
-                        };
-                        login_page = Some(serving);
-                        tokio::spawn(async move {
-                            match work.run(calls).await {
-                                Ok(never) => match never {},
-                                Err(stopped) => stopped,
-                            }
-                        })
-                    }
-                }
+            Role::Service { server, .. } => {
+                let job = Job::Service {
+                    program: program(server),
+                    secrets,
+                    page: format!("http://{at}/"),
+                };
+                tokio::spawn(seat.clone().serve(job, ground, at, tempo, say.clone()))
             }
         };
-        let host = self.host.clone();
+        let host = seat.host.clone();
         let reconciling = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(tempo.reconcile).await;
@@ -543,42 +627,50 @@ impl Peer {
         Ok(Running {
             work,
             reconciling,
-            dashboard,
-            login: login_page,
+            front,
         })
     }
+}
 
-    /// Wait for a peer's card, with the desks this peer reads on it, and
-    /// reach that peer if there are any.
-    async fn meet(
-        &self,
-        name: &str,
-        role: &str,
-        desks: &[&str],
-        tempo: Tempo,
-        say: &Say,
-    ) -> Result<Card, PeerError> {
-        let waiting = |what: &str| say(&format!("waiting for {what}"));
-        let card = self.cards.wait(name, role, desks, tempo.cards, waiting);
-        let card = card.await?;
-        say(&format!("met {name:?}, the {role}: {}", card.did));
-        // this peer reads a desk of that one: its tunnel has to know
+impl Seat {
+    /// Wait until the peer called `name` is connected, and reach it.
+    async fn meet(&self, name: &str, role: &str, say: &Say) -> Result<Hello, PeerError> {
+        let mut changes = self.connections.changes();
+        let mut told = false;
+        let peer = loop {
+            // seen now, so one connected while this looks is not missed
+            changes.borrow_and_update();
+            if let Some(peer) = self.connections.get(name)? {
+                break peer;
+            }
+            if !told {
+                say(&format!(
+                    "waiting for {name:?}, the {role}, to be connected"
+                ));
+                told = true;
+            }
+            if changes.changed().await.is_err() {
+                return Err(PeerError::Ended(
+                    "nothing can be connected any more".to_owned(),
+                ));
+            }
+        };
+        say(&format!("connected to {name:?}, the {role}: {}", peer.did));
+        // this peer reads a repo of that one: its tunnel has to know
         // where to send to
-        if !desks.is_empty() {
-            self.host.reach(&card.wg_public_key, &card.endpoint).await?;
-        }
-        Ok(card)
+        self.host.reach(&peer.wg_public_key, &peer.endpoint).await?;
+        Ok(peer)
     }
 
     /// One of this peer's desks, read by exactly `readers`: each is
-    /// admitted, and a reader the config no longer explains is evicted.
-    async fn desk(&self, name: &str, readers: &[&Card]) -> Result<RepoHandle, PeerError> {
+    /// admitted, and a reader that is not among them is evicted.
+    async fn desk(&self, name: &str, readers: &[&Hello]) -> Result<RepoHandle, PeerError> {
         let handle = self.host.desk(name).await?;
         let wanted: Vec<Reader> = readers
             .iter()
-            .map(|card| Reader {
-                did: card.did.clone(),
-                wg_public_key: card.wg_public_key.clone(),
+            .map(|peer| Reader {
+                did: peer.did.clone(),
+                wg_public_key: peer.wg_public_key.clone(),
             })
             .collect();
         let admitted = self.host.readers(name).await?;
@@ -591,27 +683,137 @@ impl Peer {
         Ok(handle)
     }
 
-    /// Watch the desk a peer keeps under `desk`, keeping the watch's
+    /// Watch the repo `peer` keeps for this one, keeping the watch's
     /// place in this peer's state folder.
-    fn watch<G: Ground>(
-        &self,
-        ground: &G,
-        card: &Card,
-        desk: &str,
+    fn watch<G: Ground>(&self, ground: &G, peer: &Hello, tempo: Tempo) -> Result<Watch, PeerError> {
+        let did = peer.repo.as_str();
+        let place = self.state.join(PLACES).join(did.replace(':', "-"));
+        Ok(Watch::start(
+            did,
+            ground.source(peer)?,
+            Some(place),
+            tempo.pace,
+        )?)
+    }
+
+    /// A model peer's or a service peer's work, for as long as the peer
+    /// runs: wait to be connected, do the job for the user's peer that
+    /// is, and start over whenever what is connected changes.
+    async fn serve<G>(
+        self,
+        job: Job,
+        ground: G,
+        at: std::net::SocketAddr,
         tempo: Tempo,
-    ) -> Result<Watch, PeerError> {
-        let did = desk_of(card, desk);
-        let place = self.config.state.join(PLACES).join(did.replace(':', "-"));
-        let source = ground.source(card, did)?;
-        Ok(Watch::start(did, source, Some(place), tempo.pace)?)
+        say: Say,
+    ) -> PeerError
+    where
+        G: Ground + Send + Sync + 'static,
+        G::Source: Send,
+    {
+        let mut changes = self.connections.changes();
+        loop {
+            // seen now, so a change while the job starts is not missed
+            changes.borrow_and_update();
+            let user = match self.connections.get(USER) {
+                Ok(user) => user,
+                Err(unread) => return unread.into(),
+            };
+            if let Some(user) = user {
+                say(&format!("connected to the user's peer {}", user.did));
+                tokio::select! {
+                    stopped = self.work(&job, &ground, &user, tempo, &say) => match stopped {
+                        Ok(never) => match never {},
+                        Err(stopped) => return stopped,
+                    },
+                    _ = changes.changed() => {}
+                }
+                say("what this peer is connected to changed on its page");
+                continue;
+            }
+            // connected to nobody: nobody reads
+            if let Err(kept) = self.desk(job.desk(), &[]).await {
+                return kept;
+            }
+            say(&format!(
+                "not connected: a user's Geese connects this peer, on its page http://{at}/"
+            ));
+            if changes.changed().await.is_err() {
+                return PeerError::Ended("nothing can be connected any more".to_owned());
+            }
+        }
+    }
+
+    /// The job, done for the user's peer `user` until it cannot go on.
+    async fn work<G: Ground>(
+        &self,
+        job: &Job,
+        ground: &G,
+        user: &Hello,
+        tempo: Tempo,
+        say: &Say,
+    ) -> Result<Infallible, PeerError> {
+        // this peer reads a repo of that one: its tunnel has to know
+        // where to send to
+        self.host.reach(&user.wg_public_key, &user.endpoint).await?;
+        let desk = self.desk(job.desk(), &[user]).await?;
+        // the one repo this peer reads: what the user's peer wrote for
+        // it
+        let reads = self.watch(ground, user, tempo)?;
+        match job {
+            Job::Model(ModelConfig::Rote) => {
+                Err(Inference::new(desk, Rote, reads).run().await.into())
+            }
+            Job::Model(model) => {
+                let inference = Inference::new(desk, asked(model)?, reads);
+                Err(inference.run().await.into())
+            }
+            Job::Service {
+                program,
+                secrets: None,
+                ..
+            } => {
+                let server = Stdio::start(program).await?;
+                let service = Service::new(desk, server, reads, &self.state);
+                Err(service.run().await.into())
+            }
+            Job::Service {
+                program,
+                secrets: Some(secrets),
+                page,
+            } => {
+                let logged_in = LoggedIn {
+                    desk,
+                    program,
+                    secrets,
+                    page,
+                    state: &self.state,
+                    say,
+                };
+                logged_in.run(reads).await
+            }
+        }
     }
 }
 
-/// The DID of the desk a card holds under `desk`. Every card was waited
-/// on until it held the desks this peer reads, so one is always there;
-/// a name that is not answers with nothing a watch will take.
-fn desk_of<'a>(card: &'a Card, desk: &str) -> &'a str {
-    card.desks.get(desk).map_or("", String::as_str)
+fn hello(
+    config: &Config,
+    host: &Host,
+    desks: &BTreeMap<String, String>,
+    desk: &str,
+) -> Result<Hello, PeerError> {
+    let Some(repo) = desks.get(desk) else {
+        return Err(PeerError::Ended(format!(
+            "this peer keeps no desk {desk:?}"
+        )));
+    };
+    Ok(Hello {
+        did: host.did().to_owned(),
+        wg_public_key: host.wg_public_key()?,
+        endpoint: config.tunnel.endpoint.clone(),
+        serve_port: config.tunnel.serve_port,
+        repo: repo.clone(),
+    })
 }
 
 fn asked(model: &ModelConfig) -> Result<OpenAi, PeerError> {

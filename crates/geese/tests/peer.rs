@@ -1,5 +1,6 @@
 //! Every role run from a config file, as `geese run` runs it, with the
-//! peers stood on an in-process wire in place of their tunnels.
+//! peers stood on an in-process wire in place of their tunnels, and
+//! connected the way a user connects them: through each one's own page.
 
 #![allow(
     clippy::unwrap_used,
@@ -10,6 +11,7 @@
 mod common;
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,8 +19,8 @@ use std::time::Duration;
 use common::Wire;
 use fastatp::authz::MemoryWireGuard;
 use fastatp::server::PeerServer;
-use geese::cards::Card;
 use geese::config::Config;
+use geese::connect::{Hello, USER};
 use geese::host::Host;
 use geese::peer::{Ground, Peer, PeerError, Running, Say, Tempo, Tunnelled};
 use geese::watch::Pace;
@@ -39,10 +41,10 @@ struct Floor {
 impl Ground for Floor {
     type Source = Wire;
 
-    fn source(&self, card: &Card, did: &str) -> Result<Wire, PeerError> {
+    fn source(&self, peer: &Hello) -> Result<Wire, PeerError> {
         let servers = self.servers.lock().unwrap();
-        let server = servers[&card.wg_public_key].clone();
-        Ok(Wire::on(server, &self.key, did).0)
+        let server = servers[&peer.wg_public_key].clone();
+        Ok(Wire::on(server, &self.key, &peer.repo).0)
     }
 }
 
@@ -54,7 +56,6 @@ fn tempo() -> Tempo {
             check: Duration::from_secs(30),
             patience: Duration::from_secs(30),
         },
-        cards: Duration::from_millis(5),
         reconcile: Duration::from_millis(50),
     }
 }
@@ -62,11 +63,10 @@ fn tempo() -> Tempo {
 fn config(folder: &Path, name: &str, role: &str, rest: &str) -> Config {
     let at = |part: &str| folder.join(part).to_str().unwrap().to_owned();
     let text = format!(
-        "name = {name:?}\nrole = {role:?}\nstate = {:?}\ncards = {:?}\n\n[tunnel]\n\
+        "name = {name:?}\nrole = {role:?}\nstate = {:?}\n\n[tunnel]\n\
          interface = \"wg0\"\nport = 51820\nendpoint = \"{name}.example.com:51820\"\n\
          serve_port = 2583\n\n{rest}",
         at(name),
-        at("cards"),
     );
     Config::parse(&text).unwrap()
 }
@@ -88,7 +88,7 @@ impl Stood {
 
     async fn start(self) -> Result<(Running, Told), PeerError> {
         let say = self.say();
-        let running = self.peer.start(&self.floor, tempo(), say).await?;
+        let running = self.peer.start(self.floor, tempo(), say).await?;
         Ok((running, self.told))
     }
 }
@@ -123,9 +123,24 @@ fn standin() -> String {
     env!("CARGO_BIN_EXE_standin-mcp").to_owned()
 }
 
-fn user(folder: &Path, services: &[&str]) -> Config {
+/// The user's peer, naming the model and each service in `others`,
+/// with where each one's own page is.
+fn user(folder: &Path, thinker: &Stood, others: &[(&str, &Stood)]) -> Config {
+    let pages = others
+        .iter()
+        .map(|(name, stood)| (*name, stood.peer.page()));
+    let pages: Vec<(&str, SocketAddr)> = pages.collect();
+    user_at(folder, thinker.peer.page(), &pages)
+}
+
+fn user_at(folder: &Path, thinker: SocketAddr, others: &[(&str, SocketAddr)]) -> Config {
+    let services: Vec<&str> = others.iter().map(|(name, _)| *name).collect();
+    let mut pages = format!("model = \"http://{thinker}/\"\n");
+    for (name, page) in others {
+        pages.push_str(&format!("{name} = \"http://{page}/\"\n"));
+    }
     let rest = format!(
-        "[peers]\nmodel = \"model\"\nservices = {services:?}\n\n\
+        "[peers]\nmodel = \"model\"\nservices = {services:?}\n\n[pages]\n{pages}\n\
          [dashboard]\nlisten = \"127.0.0.1:{}\"\narchive = {:?}\n\n\
          [concierge]\nrounds = 8\nstarting_within_seconds = 600\n",
         std::env::var("GEESE_PAGE_PORT").unwrap_or_else(|_| "0".to_owned()),
@@ -134,10 +149,68 @@ fn user(folder: &Path, services: &[&str]) -> Config {
     config(folder, "me", "user", &rest)
 }
 
-const BETWEEN: &str = "[peers]\nuser = \"me\"\n\n";
+/// A browser that looks at a redirect and does not follow it.
+fn browser() -> reqwest::Client {
+    let policy = reqwest::redirect::Policy::none();
+    reqwest::Client::builder().redirect(policy).build().unwrap()
+}
+
+/// Do what a user does to connect the peer called `name`: press Connect
+/// at the front door `door`, press the button on the peer's own page,
+/// and come back.
+async fn connect(door: SocketAddr, name: &str) {
+    let browser = browser();
+    let moved = async |answer: reqwest::Response| {
+        let status = answer.status().as_u16();
+        let Some(there) = answer.headers().get("location") else {
+            panic!("{status}: {}", answer.text().await.unwrap());
+        };
+        assert_eq!(status, 303);
+        there.to_str().unwrap().to_owned()
+    };
+    let leave = browser.get(format!("http://{door}/connect/{name}"));
+    let there = moved(leave.send().await.unwrap()).await;
+    // the peer's own page says who asks, and waits for its button
+    let (page, sent) = there.split_once("/connect?").unwrap();
+    let shown = browser.get(&there).send().await.unwrap();
+    assert_eq!(shown.status().as_u16(), 200);
+    let shown = shown.text().await.unwrap();
+    assert!(shown.contains("asks to connect"), "{shown}");
+    let pressed = browser
+        .post(format!("{page}/connect"))
+        .header("origin", page)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(sent.to_owned());
+    let back = moved(pressed.send().await.unwrap()).await;
+    assert!(
+        back.starts_with(&format!("http://{door}/connected?")),
+        "{back}"
+    );
+    let home = moved(browser.get(&back).send().await.unwrap()).await;
+    assert_eq!(home, "/");
+}
+
+/// Start the user's peer, connecting each peer in `names` that is not
+/// connected yet, as a user would at its front door.
+async fn start_connecting(me: Stood, names: &[&str]) -> (Running, Told) {
+    let door = me.peer.page();
+    let kept = me.peer.connections().clone();
+    let connecting = async {
+        for name in names {
+            if kept.get(name).unwrap().is_none() {
+                connect(door, name).await;
+            }
+        }
+    };
+    let (me, ()) = tokio::join!(me.start(), connecting);
+    me.unwrap()
+}
+
+/// Where a model peer's or a service peer's own page listens.
+const PAGE: &str = "[page]\nlisten = \"127.0.0.1:0\"\n\n";
 
 fn model(folder: &Path) -> Config {
-    let rest = format!("{BETWEEN}[model]\nkind = \"rote\"\n");
+    let rest = format!("{PAGE}[model]\nkind = \"rote\"\n");
     config(folder, "model", "model", &rest)
 }
 
@@ -148,7 +221,7 @@ fn service(folder: &Path, name: &str, command: &str) -> Config {
 /// A service peer whose server is run with `command`, with more of the
 /// config file after its `[server]` table.
 fn service_with(folder: &Path, name: &str, command: &[&str], more: &str) -> Config {
-    let mut rest = format!("{BETWEEN}[server]\ncommand = {command:?}\npatience_seconds = 20\n");
+    let mut rest = format!("{PAGE}[server]\ncommand = {command:?}\npatience_seconds = 20\n");
     // where a coverage run asks an instrumented program to write
     if let Ok(profile) = std::env::var("LLVM_PROFILE_FILE") {
         rest.push_str(&format!(
@@ -246,33 +319,104 @@ async fn three_config_files_make_an_install_that_answers() {
     let folder = tempfile::tempdir().unwrap();
     let at = folder.path();
     let servers = Servers::default();
-    let me = stand(&servers, user(at, &["standin"])).await;
     let thinker = stand(&servers, model(at)).await;
     let tool = stand(&servers, service(at, "standin", &standin())).await;
+    let me = stand(&servers, user(at, &thinker, &[("standin", &tool)])).await;
 
-    // each wrote a card of public facts, with the desks its role keeps
-    assert_eq!(me.peer.card().role, "user");
-    let desks =
-        |stood: &Stood| -> Vec<String> { stood.peer.card().desks.keys().cloned().collect() };
     // the user's peer is the concierge: its main repo and how each ask
-    // stands are its own, and each other peer has one repo of its own
+    // stands are its own, and each other peer has one repo of its own.
+    // A hello names the one repo kept for the peer it is handed to
     let mine = ["calls-standin", "main", "report", "requests-model"];
-    assert_eq!(desks(&me), mine);
-    assert_eq!(desks(&thinker), ["proposals"]);
-    assert_eq!(desks(&tool), ["service"]);
-    assert_eq!(tool.peer.card().endpoint, "standin.example.com:51820");
-    assert!(at.join("cards/standin.json").exists());
+    let repos: Vec<String> = mine
+        .iter()
+        .map(|desk| me.peer.hello(desk).unwrap().repo)
+        .collect();
+    assert!(repos.iter().all(|repo| repo.starts_with("did:key:")));
+    let apart: std::collections::BTreeSet<&String> = repos.iter().collect();
+    assert_eq!(apart.len(), 4);
+    assert!(thinker.peer.hello("proposals").is_ok());
+    for (stood, desk) in [
+        (&thinker, "service"),
+        (&tool, "proposals"),
+        (&me, "service"),
+    ] {
+        let none = stood.peer.hello(desk).unwrap_err().to_string();
+        assert!(none.contains("keeps no desk"), "{none}");
+    }
+    let hello = tool.peer.hello("service").unwrap();
+    assert_eq!(hello.endpoint, "standin.example.com:51820");
     assert!(format!("{:?}", tool.peer).contains("standin"));
+    // nothing is shared: a peer's folder holds nothing of another's yet
+    assert!(!at.join("me/connected").exists());
+    assert!(!at.join("standin/connected").exists());
 
-    // they start in any order: each waits for the cards it needs
-    let (me, thinker, tool) = tokio::join!(me.start(), thinker.start(), tool.start());
-    let (me, told) = me.unwrap();
-    let (thinker, tool) = (thinker.unwrap().0, tool.unwrap().0);
+    // a model peer and a service peer start at once, and wait on their
+    // own pages to be connected
+    let door = me.peer.page();
+    let own_did = me.peer.hello("main").unwrap().did;
+    let (thinker, _) = thinker.start().await.unwrap();
+    let (tool, tool_told) = tool.start().await.unwrap();
     assert_eq!(thinker.dashboard(), None);
+    let own = tool.page().unwrap();
+    assert!(own.ip().is_loopback());
     assert!(format!("{tool:?}").contains("Running"));
+
+    // until everything is connected the front door has only the way to
+    // connect, and it answers to this machine's own names only
+    let browser = browser();
+    let base = format!("http://{door}");
+    let home = browser.get(&base).send().await.unwrap();
+    assert_eq!(home.status().as_u16(), 303);
+    assert_eq!(home.headers()["location"], "/connect");
+    let early = browser.get(format!("{base}/api/state")).send().await;
+    assert_eq!(early.unwrap().status().as_u16(), 503);
+    for path in ["/connect", "/api/state", "/connect/standin"] {
+        let other = browser
+            .get(format!("{base}{path}"))
+            .header("host", "example.com");
+        assert_eq!(other.send().await.unwrap().status().as_u16(), 403, "{path}");
+    }
+    let shown = browser.get(format!("{base}/connect")).send().await.unwrap();
+    let policy = shown.headers()["content-security-policy"].to_str().unwrap();
+    assert!(policy.contains("default-src 'none'"), "{policy}");
+    let shown = shown.text().await.unwrap();
+    assert!(shown.contains("Not connected yet."), "{shown}");
+    assert!(shown.contains(&own_did), "{shown}");
+    assert!(shown.contains(&format!("http://{own}/")), "{shown}");
+    assert!(!shown.contains("<script"), "{shown}");
+    let css = browser.get(format!("{base}/connect.css")).send().await;
+    assert!(css.unwrap().text().await.unwrap().contains("--primary"));
+    // a door told to listen on another of this machine's own addresses
+    // answers to that one
+    let aside = geese::door::Door {
+        name: "me".to_owned(),
+        did: own_did.clone(),
+        seats: Vec::new(),
+        connections: geese::connect::Connections::open(&at.join("aside")),
+    };
+    let aside = geese::door::serve(aside, "127.0.0.2:0".parse().unwrap());
+    let aside = aside.await.unwrap();
+    let shown = browser.get(format!("http://{}/connect", aside.at()));
+    assert_eq!(shown.send().await.unwrap().status().as_u16(), 200);
+    let none = browser.get(format!("{base}/connect/nobody")).send().await;
+    assert_eq!(none.unwrap().status().as_u16(), 404);
+    // a hello comes back only with a state given out here, and once
+    let made_up = browser.get(format!("{base}/connected?state=abc")).send();
+    let made_up = made_up.await.unwrap();
+    assert_eq!(made_up.status().as_u16(), 400);
+    assert!(
+        made_up
+            .text()
+            .await
+            .unwrap()
+            .contains("Press Connect again")
+    );
+
+    let mine = me.peer.connections().clone();
+    let (me, told) = start_connecting(me, &["model", "standin"]).await;
     let page = me.dashboard().unwrap();
+    assert_eq!((page, me.page()), (door, None));
     assert!(page.ip().is_loopback());
-    let base = format!("http://{page}");
     let told = told.lock().unwrap().clone();
     assert!(
         told.contains(&format!("the dashboard is at {base}")),
@@ -280,8 +424,17 @@ async fn three_config_files_make_an_install_that_answers() {
     );
     assert!(
         told.iter()
-            .any(|line| line.starts_with("met \"model\", the model: did:key:"))
+            .any(|line| line.starts_with("connected to \"model\", the model: did:key:")),
+        "{told:?}"
     );
+    assert!(
+        told.iter().any(|line| line.contains("waiting for")),
+        "{told:?}"
+    );
+    let shown = browser.get(format!("{base}/connect")).send().await.unwrap();
+    let shown = shown.text().await.unwrap();
+    assert!(shown.contains("Open the dashboard"), "{shown}");
+    assert!(shown.contains(&hello.did), "{shown}");
 
     // and the install does the whole of what it is for
     sign_rules(&base, "standin").await;
@@ -306,16 +459,20 @@ async fn three_config_files_make_an_install_that_answers() {
     let trace = tokio::time::timeout(Duration::from_secs(30), walked).await;
     assert!(trace.unwrap().to_string().contains("honk"));
 
-    // every peer pinned the peers it met, and each watch keeps its place
+    // each peer keeps what it was handed, and each watch keeps its place
     for (peer, met) in [
         ("me", vec!["model", "standin"]),
-        ("model", vec!["me"]),
-        ("standin", vec!["me"]),
+        ("model", vec!["user"]),
+        ("standin", vec!["user"]),
     ] {
-        for other in met {
-            let pin = at.join(peer).join("pins").join(format!("{other}.json"));
-            assert!(pin.exists(), "{}", pin.display());
-        }
+        let kept = at.join(peer).join("connected").read_dir().unwrap();
+        let kept = kept.map(|file| file.unwrap().file_name().into_string().unwrap());
+        let mut kept: Vec<String> = kept.collect();
+        kept.sort();
+        let met: Vec<String> = met.iter().map(|name| format!("{name}.json")).collect();
+        // a service peer and a model peer know of the user's peer and
+        // of nobody else
+        assert_eq!(kept, met, "{peer}");
     }
     assert!(at.join("me/places").read_dir().unwrap().count() >= 2);
     // a service peer keeps one repo, its own, and no copy of anything
@@ -323,16 +480,39 @@ async fn three_config_files_make_an_install_that_answers() {
     let kept = at.join("standin/desks").read_dir().unwrap();
     let kept: Vec<_> = kept.map(|desk| desk.unwrap().file_name()).collect();
     assert_eq!(kept, ["service"]);
-    // a service peer and a model peer were introduced to the user's
-    // peer and to nobody else
-    for (peer, other) in [("standin", "model"), ("model", "standin")] {
-        assert!(
-            !at.join(peer)
-                .join("pins")
-                .join(format!("{other}.json"))
-                .exists()
-        );
-    }
+
+    // disconnected on its own page, the service forgets the user's
+    // peer, lets nobody read it, and waits to be connected again
+    let own = format!("http://{own}");
+    let press = async |path: &str| {
+        let pressed = browser
+            .post(format!("{own}{path}"))
+            .header("origin", &own)
+            .header("content-type", "application/x-www-form-urlencoded");
+        assert_eq!(pressed.send().await.unwrap().status().as_u16(), 303);
+    };
+    let said = async |what: &str, count: usize| {
+        let heard = async {
+            loop {
+                let told = tool_told.lock().unwrap().clone();
+                if told.iter().filter(|line| line.contains(what)).count() >= count {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        let heard = tokio::time::timeout(Duration::from_secs(30), heard).await;
+        assert!(heard.is_ok(), "{what}: {:?}", tool_told.lock().unwrap());
+    };
+    press("/disconnect").await;
+    said("not connected: a user's Geese connects this peer", 2).await;
+    assert!(!at.join("standin/connected/user.json").exists());
+    // the user's peer still has it by name, and connects it again
+    assert_eq!(mine.get("standin").unwrap(), Some(hello));
+    connect(door, "standin").await;
+    said("connected to the user's peer", 2).await;
+    let done = ask_and_approve(&base, "standin").await;
+    assert_eq!(done["answer"], "The tool said: honk");
     drop((thinker, tool));
 }
 
@@ -342,19 +522,30 @@ async fn a_peer_started_again_is_the_same_peer_and_drops_readers_no_longer_named
     let at = folder.path();
     let start = async |services: &[&str]| {
         let servers = Servers::default();
-        let me = stand(&servers, user(at, services)).await;
         let thinker = stand(&servers, model(at)).await;
         let mut tools = Vec::new();
         for name in services {
             tools.push(stand(&servers, service(at, name, &standin())).await);
         }
-        let cards = (me.peer.card().clone(), thinker.peer.card().clone());
-        let (me, thinker) = tokio::join!(me.start(), thinker.start());
-        let mut running = vec![me.unwrap().0, thinker.unwrap().0];
+        let named: Vec<(&str, &Stood)> = services.iter().copied().zip(&tools).collect();
+        let me = stand(&servers, user(at, &thinker, &named)).await;
+        let hello = |stood: &Stood, desk: &str| stood.peer.hello(desk).ok();
+        let hellos = (
+            hello(&me, "calls-one"),
+            hello(&me, "main"),
+            hello(&me, "calls-two"),
+            hello(&thinker, "proposals"),
+        );
+        let mut running = vec![thinker.start().await.unwrap().0];
         for tool in tools {
             running.push(tool.start().await.unwrap().0);
         }
-        (running, cards)
+        // only what is not connected yet is connected: a peer started
+        // again knows who it was connected to
+        let mut names = vec!["model"];
+        names.extend(services);
+        running.insert(0, start_connecting(me, &names).await.0);
+        (running, hellos)
     };
     let tools_of = async |base: &str, name: &str| {
         state(base, "a service's tools", |state| {
@@ -378,7 +569,8 @@ async fn a_peer_started_again_is_the_same_peer_and_drops_readers_no_longer_named
         host.unwrap().readers(desk).await.unwrap().len()
     };
 
-    let (first, cards) = start(&["one", "two"]).await;
+    let (first, hellos) = start(&["one", "two"]).await;
+    assert!(hellos.2.is_some());
     let base = format!("http://{}", first[0].dashboard().unwrap());
     tools_of(&base, "one").await;
     tools_of(&base, "two").await;
@@ -388,11 +580,9 @@ async fn a_peer_started_again_is_the_same_peer_and_drops_readers_no_longer_named
     // the same folders are the same peers, with the same desks; and the
     // service the config no longer names is read by nobody
     let (second, again) = start(&["one"]).await;
-    assert_eq!(again.0.did, cards.0.did);
-    assert_eq!(again.1.wg_public_key, cards.1.wg_public_key);
-    assert_eq!(again.0.desks["calls-one"], cards.0.desks["calls-one"]);
-    assert_eq!(again.0.desks["main"], cards.0.desks["main"]);
-    assert!(!again.0.desks.contains_key("calls-two"));
+    assert_eq!((&again.0, &again.1), (&hellos.0, &hellos.1));
+    assert_eq!(again.3, hellos.3);
+    assert_eq!(again.2, None);
     let base = format!("http://{}", second[0].dashboard().unwrap());
     let names = state(&base, "the services", |state| {
         let services = state["services"].as_array()?;
@@ -441,21 +631,19 @@ async fn a_key_typed_on_the_services_own_page_reaches_its_server_and_nothing_els
     let folder = tempfile::tempdir().unwrap();
     let at = folder.path();
     let servers = Servers::default();
-    let me = stand(&servers, user(at, &["keyed"])).await;
     let thinker = stand(&servers, model(at)).await;
-    let login = "[login]\nlisten = \"127.0.0.1:0\"\nsecrets = [\"API_KEY\"]\n";
+    let login = "[login]\nsecrets = [\"API_KEY\"]\n";
     let command = [standin(), "--needs".to_owned(), "API_KEY".to_owned()];
     let command: Vec<&str> = command.iter().map(String::as_str).collect();
     let tool = stand(&servers, service_with(at, "keyed", &command, login)).await;
-    let (me, thinker, tool) = tokio::join!(me.start(), thinker.start(), tool.start());
-    let (me, _) = me.unwrap();
-    let (tool, told) = tool.unwrap();
-    let _thinker = thinker.unwrap();
+    let me = stand(&servers, user(at, &thinker, &[("keyed", &tool)])).await;
+    let _thinker = thinker.start().await.unwrap();
+    let (tool, told) = tool.start().await.unwrap();
+    let (me, _) = start_connecting(me, &["model", "keyed"]).await;
     let base = format!("http://{}", me.dashboard().unwrap());
-    let page = format!("http://{}", tool.login().unwrap());
-    assert_eq!(me.login(), None);
+    let page = format!("http://{}", tool.page().unwrap());
     let told = told.lock().unwrap().clone();
-    let line = format!("this service's own page is at {page}/");
+    let line = format!("not connected: a user's Geese connects this peer, on its page {page}/");
     assert!(told.contains(&line), "{told:?}");
 
     // with nothing typed, it stands by: no tools, and it says what it
@@ -513,7 +701,7 @@ async fn a_key_typed_on_the_services_own_page_reaches_its_server_and_nothing_els
     assert_eq!(done["answer"], "The tool said: honk");
 
     // and it is in the one folder it belongs in: no repo, no archive,
-    // no card, no pin and no place holds it
+    // no hello and no place holds it
     let kept = at.join("keyed/secrets");
     assert_eq!(
         std::fs::read_to_string(kept.join("API_KEY")).unwrap(),
@@ -550,19 +738,19 @@ async fn a_server_that_will_not_start_with_what_was_typed_is_said_and_waited_on(
     let folder = tempfile::tempdir().unwrap();
     let at = folder.path();
     let servers = Servers::default();
-    let me = stand(&servers, user(at, &["keyed"])).await;
     let thinker = stand(&servers, model(at)).await;
     // the server wants a key the page does not ask for: whatever is
     // typed, it refuses to start
-    let login = "[login]\nlisten = \"127.0.0.1:0\"\nsecrets = [\"API_KEY\"]\n";
+    let login = "[login]\nsecrets = [\"API_KEY\"]\n";
     let command = [standin(), "--needs".to_owned(), "ANOTHER".to_owned()];
     let command: Vec<&str> = command.iter().map(String::as_str).collect();
     let tool = stand(&servers, service_with(at, "keyed", &command, login)).await;
-    let (me, thinker, tool) = tokio::join!(me.start(), thinker.start(), tool.start());
-    let (me, (mut tool, told)) = (me.unwrap().0, tool.unwrap());
-    let _thinker = thinker.unwrap();
+    let me = stand(&servers, user(at, &thinker, &[("keyed", &tool)])).await;
+    let _thinker = thinker.start().await.unwrap();
+    let (mut tool, told) = tool.start().await.unwrap();
+    let (me, _) = start_connecting(me, &["model", "keyed"]).await;
     let base = format!("http://{}", me.dashboard().unwrap());
-    let page = format!("http://{}", tool.login().unwrap());
+    let page = format!("http://{}", tool.page().unwrap());
 
     let request = reqwest::Client::new()
         .post(format!("{page}/keep"))
@@ -595,23 +783,27 @@ async fn a_peer_that_cannot_have_what_its_role_needs_does_not_start() {
     let folder = tempfile::tempdir().unwrap();
     let at = folder.path();
     let servers = Servers::default();
-    let me = stand(&servers, user(at, &["broken"])).await;
-    // a server that is no MCP server
+    let nowhere: SocketAddr = "127.0.0.1:1".parse().unwrap();
+    let elsewhere: SocketAddr = "127.0.0.1:2".parse().unwrap();
+    let me = stand(&servers, user_at(at, nowhere, &[("broken", elsewhere)])).await;
+    // a server that is no MCP server is found out when somebody is
+    // connected, which is when it is first run
     let tool = stand(&servers, service(at, "broken", "/nonexistent/server")).await;
-    // the user's card is there, with the two desks kept for this peer
-    let why = tool.start().await.unwrap_err().to_string();
+    let mine = me.peer.hello("calls-broken").unwrap();
+    assert!(tool.peer.connections().keep(USER, &mine).unwrap());
+    let (mut tool, _) = tool.start().await.unwrap();
+    let why = tokio::time::timeout(Duration::from_secs(30), tool.stopped());
+    let why = why.await.unwrap().to_string();
     assert!(
         why.starts_with("the MCP server could not be started"),
         "{why}"
     );
-    let mine = me.peer.card().clone();
-    drop(me);
 
     // a key file that is not there, and an endpoint that is no address
     let key = at.join("no-key");
     let openai = |endpoint: &str| {
         let rest = format!(
-            "{BETWEEN}[model]\nkind = \"openai\"\nendpoint = {endpoint:?}\nname = \"m\"\n\
+            "{PAGE}[model]\nkind = \"openai\"\nendpoint = {endpoint:?}\nname = \"m\"\n\
              key_file = {:?}\nsystem = \"Be brief.\"\npatience_seconds = 5\n",
             key.to_str().unwrap()
         );
@@ -631,34 +823,34 @@ async fn a_peer_that_cannot_have_what_its_role_needs_does_not_start() {
     let stopped = tokio::time::timeout(Duration::from_millis(100), running.stopped());
     assert!(stopped.await.is_err());
 
-    // a card that changed under a pinned name stops a peer at the door
-    let mut forged = mine;
-    forged.did = common::reader().did;
-    std::fs::write(
-        at.join("cards/me.json"),
-        serde_json::to_string(&forged).unwrap(),
-    )
-    .unwrap();
-    let why = start(model(at)).await.unwrap_err();
-    assert!(matches!(why, PeerError::Card(_)), "{why}");
-    assert!(why.to_string().contains("has changed"), "{why}");
+    drop(running);
+
+    // what a peer kept and can no longer read stops it, and is said
+    let kept = at.join("model/connected");
+    std::fs::create_dir_all(kept.join("user.json")).unwrap();
+    let (mut running, _) = start(model(at)).await.unwrap();
+    let why = tokio::time::timeout(Duration::from_secs(30), running.stopped());
+    let why = why.await.unwrap();
+    assert!(matches!(why, PeerError::Connect(_)), "{why}");
+    std::fs::create_dir_all(at.join("me/connected/model.json")).unwrap();
+    let why = me.start().await.unwrap_err();
+    assert!(matches!(why, PeerError::Connect(_)), "{why}");
+    assert!(why.to_string().contains("cannot be used"), "{why}");
 }
 
 #[test]
 fn a_running_peer_reads_inside_the_tunnel() {
     let peer = common::reader();
-    let mut card = Card {
-        name: "time".to_owned(),
-        role: "service".to_owned(),
+    let mut hello = Hello {
         did: peer.did.clone(),
         wg_public_key: peer.wg_public_key,
         endpoint: "time.example.com:51820".to_owned(),
         serve_port: 2583,
-        desks: std::collections::BTreeMap::new(),
+        repo: peer.did,
     };
-    assert!(Tunnelled.source(&card, &peer.did).is_ok());
-    card.wg_public_key = "not a key".to_owned();
-    let Err(why) = Tunnelled.source(&card, &peer.did) else {
+    assert!(Tunnelled.source(&hello).is_ok());
+    hello.wg_public_key = "not a key".to_owned();
+    let Err(why) = Tunnelled.source(&hello) else {
         panic!("a source for no key");
     };
     assert!(matches!(why, PeerError::Tunnel(_)), "{why}");
@@ -666,8 +858,8 @@ fn a_running_peer_reads_inside_the_tunnel() {
 
 /// For working on the pages: a whole install in this process, with the
 /// stand-in model and two stand-in servers, one of which wants a key
-/// typed on its own page. Left running with the dashboard on a port you
-/// name. Not run with the other tests.
+/// typed on its own page. It waits at its front door, on a port you
+/// name, for you to connect each one, and is then left running. Not run with the other tests.
 ///
 /// ```bash
 /// GEESE_PAGE_PORT=8080 cargo test -p geese --test peer -- --ignored --nocapture
@@ -678,26 +870,25 @@ async fn an_install_to_look_at() {
     let folder = tempfile::tempdir().unwrap();
     let at = folder.path();
     let servers = Servers::default();
-    let services = ["standin", "keyed"];
-    let me = stand(&servers, user(at, &services)).await;
     let thinker = stand(&servers, model(at)).await;
     let tool = stand(&servers, service(at, "standin", &standin())).await;
-    let login = "[login]\nlisten = \"127.0.0.1:0\"\nsecrets = [\"API_KEY\"]\n";
+    let login = "[login]\nsecrets = [\"API_KEY\"]\n";
     let command = [standin(), "--needs".to_owned(), "API_KEY".to_owned()];
     let command: Vec<&str> = command.iter().map(String::as_str).collect();
     let keyed = stand(&servers, service_with(at, "keyed", &command, login)).await;
-    let (me, thinker, tool, keyed) =
-        tokio::join!(me.start(), thinker.start(), tool.start(), keyed.start());
-    let running = (
-        me.unwrap().0,
-        thinker.unwrap(),
-        tool.unwrap(),
-        keyed.unwrap().0,
+    let named = [("standin", &tool), ("keyed", &keyed)];
+    let me = stand(&servers, user(at, &thinker, &named)).await;
+    println!("connect at http://{}/connect", me.peer.page());
+    let others = (
+        thinker.start().await.unwrap(),
+        tool.start().await.unwrap(),
+        keyed.start().await.unwrap(),
     );
-    println!("the page is at http://{}", running.0.dashboard().unwrap());
     println!(
         "keyed's own page is at http://{}",
-        running.3.login().unwrap()
+        others.2.0.page().unwrap()
     );
+    let running = me.start().await.unwrap();
+    println!("the page is at http://{}", running.0.dashboard().unwrap());
     std::future::pending::<()>().await;
 }

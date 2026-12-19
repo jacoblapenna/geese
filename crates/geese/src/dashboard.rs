@@ -59,7 +59,6 @@ use tokio::task::JoinHandle;
 use crate::clock;
 use crate::concierge::Work;
 use crate::inference::answer_text;
-use crate::login;
 use crate::records::{Ask, Call, InferenceRequest, InferenceResult, Record, Ref, Tool, ToolResult};
 use crate::rules::{Approval, MODE_ASK, Refusal, Rules, ToolRule};
 use crate::service::{STATUS_KEY, Status};
@@ -339,7 +338,7 @@ impl Seen {
                 // The address is the service's word: it is shown only
                 // when it is a page on this machine, never a link to
                 // wherever a service would like a key typed
-                "login": status.login.as_deref().filter(|link| login::is_page(link)),
+                "login": status.login.as_deref().filter(|link| crate::page::is_page(link)),
                 "needs": status.needs,
                 "createdAt": status.created_at,
             })
@@ -647,9 +646,13 @@ impl Dashboard {
     }
 
     /// The routes, for requests that say they are for `at`.
-    fn router(self, at: SocketAddr) -> Router {
+    pub(crate) fn router(self, at: SocketAddr) -> Router {
         let port = at.port();
+        // the address listened on first: every address from 127.0.0.1
+        // to 127.255.255.254 is this machine, and the dashboard has to
+        // answer to the one it was told to listen on
         let hosts = [
+            at.to_string(),
             format!("127.0.0.1:{port}"),
             format!("localhost:{port}"),
             format!("[::1]:{port}"),
@@ -685,7 +688,7 @@ fn call_named(body: &Value) -> Result<Ref, Refused> {
 
 /// Refuse a request that did not come from this interface's own page or
 /// from someone at this machine's own command line.
-async fn guard(State(hosts): State<Arc<[String; 3]>>, request: Request, next: Next) -> Response {
+async fn guard(State(hosts): State<Arc<[String; 4]>>, request: Request, next: Next) -> Response {
     let headers = request.headers();
     let text = |name: header::HeaderName| headers.get(name).and_then(|value| value.to_str().ok());
     let refuse = |why: &str| Refused::new(StatusCode::FORBIDDEN, why).into_response();

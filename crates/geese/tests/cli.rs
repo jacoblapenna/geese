@@ -91,7 +91,7 @@ fn run_needs_a_config_file_and_says_what_is_wrong_with_one() {
     let state = folder.path().join("state");
     let config = folder.path().join("peer.toml");
     let file = format!(
-        "name = \"me\"\nrole = \"butler\"\nstate = {:?}\ncards = \"/cards\"\n[tunnel]\n\
+        "name = \"me\"\nrole = \"butler\"\nstate = {:?}\n[tunnel]\n\
          interface = \"wg0\"\nport = 1\nendpoint = \"me.example.com:1\"\nserve_port = 2\n",
         state.to_str().unwrap()
     );

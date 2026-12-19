@@ -22,7 +22,6 @@
 //! name = "me"
 //! role = "user"
 //! state = "/state"
-//! cards = "/cards"
 //!
 //! [tunnel]
 //! interface = "wg0"
@@ -34,21 +33,32 @@
 //! model = "model"
 //! services = ["time", "fetch"]
 //!
+//! [pages]
+//! model = "http://127.0.0.1:8101/"
+//! time = "http://127.0.0.1:8102/"
+//! fetch = "http://127.0.0.1:8103/"
+//!
 //! [dashboard]
 //! listen = "127.0.0.1:8080"
 //! archive = "/archive"
 //! ```
 //!
-//! `[peers]` names the other peers this one works with, by the names on
-//! their cards (see [`cards`](crate::cards)). A role has a table of its
-//! own where it needs one: `[dashboard]` for the user's peer, `[model]`
-//! for the model peer, `[server]` for a service peer. The user's peer
-//! is also the concierge, the loop that works on what the user asks,
-//! and may have `[concierge]` for that loop's limits. A service peer
-//! whose MCP server wants a credential also has `[login]`: a loopback
-//! address for its own page, and the names of the environment variables
-//! the server reads a credential from. What is typed there is kept in
-//! the state folder (see [`login`](crate::login)).
+//! Only the user's peer names other peers. `[peers]` gives the model
+//! and each service a name of the user's own choosing, and `[pages]`
+//! says where each one's own page is: the page the user is sent to, to
+//! connect it (see [`connect`](crate::connect)). A model peer and a
+//! service peer name nobody: each learns of the user's peer when it is
+//! connected on its page, and of no other peer ever. So each has
+//! `[page]`, the loopback address that page listens on.
+//!
+//! A role has a table of its own where it needs one: `[dashboard]` for
+//! the user's peer, `[model]` for the model peer, `[server]` for a
+//! service peer. The user's peer is also the concierge, the loop that
+//! works on what the user asks, and may have `[concierge]` for that
+//! loop's limits. A service peer whose MCP server wants a credential
+//! also has `[login]`: the names of the environment variables the
+//! server reads a credential from. Each is typed on the peer's page and
+//! kept in the state folder (see [`page`](crate::page)).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -86,13 +96,12 @@ fn says(what: impl Into<String>) -> ConfigError {
 /// What one peer is started from. See the module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
-    /// This peer's name: the name on its card, and what the other peers'
-    /// config files call it.
+    /// This peer's name, as its own pages and its operator say it. No
+    /// other peer is told it.
     pub name: String,
-    /// The folder this peer keeps its keys, its repos and its pins in.
+    /// The folder this peer keeps its keys, its repos and what it was
+    /// handed by the peers it is connected to.
     pub state: PathBuf,
-    /// The folder every peer of the install writes its card to.
-    pub cards: PathBuf,
     /// This peer's WireGuard interface.
     pub tunnel: TunnelConfig,
     /// What this peer does.
@@ -109,7 +118,7 @@ pub struct TunnelConfig {
     /// The UDP port WireGuard listens on.
     pub port: u16,
     /// Where other peers send to, as `host:port`: this machine as they
-    /// can reach it. It goes on this peer's card.
+    /// can reach it. It is in the hello this peer hands over.
     pub endpoint: String,
     /// The TCP port the repos are served on, at this peer's address
     /// inside the tunnel and nowhere else.
@@ -126,6 +135,9 @@ pub enum Role {
         model: String,
         /// The service peers' names.
         services: Vec<String>,
+        /// Where the own page of the model and of each service is, by
+        /// name.
+        pages: BTreeMap<String, String>,
         /// Where the dashboard listens: a loopback address.
         listen: SocketAddr,
         /// The folder the trail is archived in.
@@ -137,24 +149,25 @@ pub enum Role {
     },
     /// A model peer.
     Model {
-        /// The user's peer's name.
-        user: String,
         /// The model it asks.
         model: ModelConfig,
+        /// Where its own page listens: a loopback address.
+        page: SocketAddr,
     },
     /// A service peer.
     Service {
-        /// The user's peer's name.
-        user: String,
         /// The MCP server it runs.
         server: ServerConfig,
-        /// Its own page, when its server needs a credential typed in.
+        /// Where its own page listens: a loopback address.
+        page: SocketAddr,
+        /// What its server needs typed on that page, when it needs a
+        /// credential.
         login: Option<LoginConfig>,
     },
 }
 
 impl Role {
-    /// The role's name, as the config file and a card say it.
+    /// The role's name, as the config file says it.
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
@@ -164,7 +177,9 @@ impl Role {
         }
     }
 
-    /// The names of the other peers this one works with.
+    /// The names this peer gives the peers it connects: the model
+    /// first, then each service. A model peer and a service peer name
+    /// nobody.
     #[must_use]
     pub fn peers(&self) -> Vec<&str> {
         match self {
@@ -174,7 +189,7 @@ impl Role {
                 let services = services.iter().map(String::as_str);
                 std::iter::once(model.as_str()).chain(services).collect()
             }
-            Role::Model { user, .. } | Role::Service { user, .. } => vec![user.as_str()],
+            Role::Model { .. } | Role::Service { .. } => Vec::new(),
         }
     }
 }
@@ -213,11 +228,10 @@ pub struct ServerConfig {
     pub patience: Option<Duration>,
 }
 
-/// A service peer's own page, for the credentials its MCP server needs.
+/// The credentials a service peer's MCP server needs, typed on that
+/// peer's own page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginConfig {
-    /// Where the page listens: a loopback address.
-    pub listen: SocketAddr,
     /// The environment variables the server reads a credential from.
     /// Each is typed on the page, kept in the state folder, and never
     /// written in this file.
@@ -233,10 +247,10 @@ struct File {
     name: String,
     role: String,
     state: PathBuf,
-    cards: PathBuf,
     tunnel: TunnelConfig,
-    #[serde(default)]
-    peers: Peers,
+    peers: Option<Peers>,
+    pages: Option<BTreeMap<String, String>>,
+    page: Option<PageTable>,
     dashboard: Option<DashboardTable>,
     concierge: Option<ConciergeTable>,
     model: Option<ModelTable>,
@@ -247,14 +261,18 @@ struct File {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LoginTable {
-    listen: SocketAddr,
     secrets: Vec<String>,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PageTable {
+    listen: SocketAddr,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Peers {
-    user: Option<String>,
     model: Option<String>,
     services: Option<Vec<String>>,
 }
@@ -347,6 +365,8 @@ impl Config {
         }
         let File {
             peers,
+            pages,
+            page,
             dashboard,
             concierge,
             model,
@@ -364,6 +384,8 @@ impl Config {
         // a table for another role is a mistake worth stopping for: the
         // operator meant something by it, and it would be ignored
         let tables = [
+            ("peers", "user", peers.is_some()),
+            ("pages", "user", pages.is_some()),
             ("dashboard", "user", dashboard.is_some()),
             ("concierge", "user", concierge.is_some()),
             ("model", "model", model.is_some()),
@@ -378,22 +400,23 @@ impl Config {
                 )));
             }
         }
-        let need = |named: Option<String>, what: &str| {
-            named.ok_or_else(|| {
-                says(format!(
-                    "names no {what} under [peers], and a {role} needs one"
-                ))
-            })
-        };
-        let unneeded = |named: bool, what: &str| match named {
-            true => Err(says(format!(
-                "names {what} under [peers], which a {role} has nothing to do with"
+        // a model peer and a service peer are connected on a page of
+        // their own, so each says where it listens
+        let own_page = |page: Option<PageTable>| match (page, role) {
+            (Some(_), "user") => Err(says(
+                "has a [page] table, which a model peer or a service peer reads; the user's \
+                 peer is opened at [dashboard] listen",
+            )),
+            (Some(page), _) => Ok(Some(page.listen)),
+            (None, "user") => Ok(None),
+            (None, _) => Err(says(format!(
+                "has no [page] table, and a {role} peer needs one: listen is the loopback \
+                 address of the page it is connected on"
             ))),
-            false => Ok(()),
         };
-        let role = match role {
-            "user" => {
-                unneeded(peers.user.is_some(), "a user")?;
+        let page = own_page(page)?;
+        let role = match (role, page) {
+            ("user", _) => {
                 let table = dashboard.ok_or_else(|| {
                     says("has no [dashboard] table, and the user's peer needs one")
                 })?;
@@ -406,29 +429,33 @@ impl Config {
                         "gives [concierge] rounds as 0: an ask needs at least one",
                     ));
                 }
+                let peers = peers.ok_or_else(|| {
+                    says("has no [peers] table, and the user's peer needs one: it names the model")
+                })?;
+                let model = peers.model.ok_or_else(|| {
+                    says("names no model under [peers], and the user's peer needs one")
+                })?;
                 Role::User {
-                    model: need(peers.model, "model")?,
+                    model,
                     services: peers.services.unwrap_or_default(),
+                    pages: pages.unwrap_or_default(),
                     listen: table.listen,
                     archive: table.archive,
                     rounds: limits.rounds,
                     starting_within: limits.starting_within_seconds.map(Duration::from_secs),
                 }
             }
-            "model" => {
-                unneeded(peers.model.is_some(), "a model")?;
-                unneeded(peers.services.is_some(), "services")?;
+            ("model", Some(page)) => {
                 let table = model
                     .ok_or_else(|| says("has no [model] table, and a model peer needs one"))?;
                 Role::Model {
-                    user: need(peers.user, "user")?,
                     model: model_of(table)?,
+                    page,
                 }
             }
-            // a service: the role is one of the three, checked above
-            _ => {
-                unneeded(peers.model.is_some(), "a model")?;
-                unneeded(peers.services.is_some(), "services")?;
+            // a service: the role is one of the three, checked above,
+            // and it has a page
+            (_, page) => {
                 let table = server
                     .ok_or_else(|| says("has no [server] table, and a service peer needs one"))?;
                 if table
@@ -441,8 +468,11 @@ impl Config {
                          its arguments",
                     ));
                 }
+                let Some(page) = page else {
+                    return Err(says("has no [page] table, and a service peer needs one"));
+                };
                 Role::Service {
-                    user: need(peers.user, "user")?,
+                    page,
                     login: login
                         .map(|login| login_of(login, &table.environment))
                         .transpose()?,
@@ -470,10 +500,42 @@ impl Config {
                 )));
             }
         }
+        // every peer named has a page to be connected on, and no page
+        // is given for a peer nobody named
+        if let Role::User { pages, .. } = &role {
+            let mut places = BTreeSet::new();
+            for peer in role.peers() {
+                let Some(page) = pages.get(peer) else {
+                    return Err(says(format!(
+                        "gives no page for {peer:?} under [pages]: it is where that peer's own \
+                         page is, which is where it is connected"
+                    )));
+                };
+                if !crate::page::is_page(page) {
+                    return Err(says(format!(
+                        "gives the page of {peer:?} as {page:?}: it is http://, a loopback \
+                         address, a port and a closing /, as that peer's [page] listen says it"
+                    )));
+                }
+                // one page is one peer's: two names for it would send
+                // the browser to the same peer for both
+                if !places.insert(page.as_str()) {
+                    return Err(says(format!(
+                        "gives {page:?} under [pages] more than once: every peer has a page of \
+                         its own"
+                    )));
+                }
+            }
+            let named = role.peers();
+            if let Some(stray) = pages.keys().find(|name| !named.contains(&name.as_str())) {
+                return Err(says(format!(
+                    "gives a page for {stray:?} under [pages], which [peers] does not name"
+                )));
+            }
+        }
         Ok(Config {
             name: file.name,
             state: file.state,
-            cards: file.cards,
             tunnel: file.tunnel,
             role,
         })
@@ -492,7 +554,7 @@ fn login_of(
     }
     let mut names = BTreeSet::new();
     for name in &table.secrets {
-        if !crate::login::is_secret_name(name) || ["PATH", "HOME"].contains(&name.as_str()) {
+        if !crate::page::is_secret_name(name) || ["PATH", "HOME"].contains(&name.as_str()) {
             return Err(says(format!(
                 "names {name:?} under [login] secrets: it is an environment variable's name, \
                  of letters, digits and underscores, and not PATH or HOME"
@@ -510,7 +572,6 @@ fn login_of(
         }
     }
     Ok(LoginConfig {
-        listen: table.listen,
         secrets: table.secrets,
     })
 }

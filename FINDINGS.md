@@ -361,14 +361,14 @@ own part.
 
 ### An install is config files with no secret in them
 
-**Built** (`geese::config`, `geese::cards`, `geese::peer`; four peers
-booted from four files on real tunnels by `tests/install/run.sh`).
+**Built** (`geese::config`, `geese::connect`, `geese::peer`; three
+peers booted from three files on real tunnels by
+`tests/install/run.sh`).
 
-Each peer starts from a short file: its name, its role, a state folder,
-its tunnel's ports, and the names of the peers it works with. There is
-no key of any peer in it and no secret two peers share. A peer's
-signing key and its tunnel key are minted by that peer the first time
-it starts, and stay in its folder.
+Each peer starts from a short file: its name, its role, a state folder
+and its tunnel's ports. There is no key of any peer in it and no secret
+two peers share. A peer's signing key and its tunnel key are minted by
+that peer the first time it starts, and stay in its folder.
 
 Two things a peer needs from outside are still secrets, and each stays
 with the one peer that uses it. A hosted model's key is kept in a file
@@ -377,32 +377,71 @@ its environment can be written in that service peer's own config, under
 `[server.environment]`, and goes to that one server (see workaround 1
 for logging in).
 
-The peers are then introduced by what is public. Each writes a card to
-a folder the operator shares between them: its DID, its WireGuard
-public key, where to send to, and the DID of each desk it keeps. A peer
-reads the cards of the peers its config names, admits them to the desks
-their role reads, and follows theirs. Who reads which desk is the same
-in every install and is one table in the code.
-
-The first card a peer reads for a name that holds every desk it
-needs from that peer is pinned in its own state folder. After that, a card under that name with another DID, another
-WireGuard key, or another repo behind a desk already seen is refused,
-and the peer stops and says which file to delete if the change was
-meant. So the shared folder is trusted once, at introduction, which is
-the operator's act; after that it can move where a peer is sent to and
-nothing else.
+Only the user's peer names anybody: a model and some services, by
+names of the user's own choosing, and where each one's own page is. A
+model peer's file and a service peer's file name nobody at all. Neither
+knows a user's peer exists until it is connected, and neither is ever
+told of any other peer.
 
 Compare an agent with a list of MCP servers. Its config file is where
 the tokens are, or where the paths to them are, and the one process
-that reads it holds them all. Here the cards could be published, and so
-could every config file but a service peer's that was given a
-credential, which holds that one service's and no other.
+that reads it holds them all. Here every config file could be published
+but a service peer's that was given a credential, which holds that one
+service's and no other.
+
+### A service is connected the way you sign up to one, and learns of nobody else
+
+**Built** (`geese::connect`, `geese::page`, `geese::door`; driven
+through real pages by `tests/peer.rs` and, across containers that share
+no volume, by `tests/install/run.sh`).
+
+A service peer's container stands in for the day that service runs a
+peer of its own somewhere else. Such a peer shares no disk with the
+user, so nothing about it can be read from a folder. It is met the way
+a service on the internet is met: on its own page.
+
+The user presses Connect in their own Geese. The browser is sent to the
+service peer's page carrying the user's peer's **hello**: its DID, its
+tunnel's public key, where to send to, and the DID of the one repo kept
+for that service. The page shows who is asking and waits for a button.
+Pressed, the service peer keeps that hello and sends the browser back
+with its own, and the user's peer keeps that. Then each reads the one
+repo the other keeps for it. The model is connected the same way.
+
+Three things fall out of it:
+
+- **Nothing in a hello is a secret.** No token is minted, exchanged or
+  stored to connect two peers. An OAuth redirect looks the same from
+  the chair and ends with a bearer token on somebody's disk. This ends
+  with two public keys, each already its owner's.
+- **A service knows of one peer.** It keeps one hello, the user's
+  peer's, under the name `user`. No record, no file and no page tells
+  it what else the user has connected, and the repo it reads holds the
+  calls written for it and nothing else. The install test reads the
+  service peer's folder after connecting and finds that one file.
+- **Either side can end it alone.** Disconnect on the service's page
+  makes it forget the user's peer and evict its reader. The user
+  deleting a service's rules stops every call not yet written for it,
+  whether or not the service agrees. A call already written may still
+  run (see "A service is told only what the user let through").
+
+The hello coming back is taken only with a value the user's peer made
+for that one connection, once, within fifteen minutes. The page a peer
+serves sends a browser back only to a loopback address, so it cannot be
+made to send one somewhere of a stranger's choosing. A peer already
+connected under a name is held to its DID and its tunnel key: the same
+peer may move, and another is refused until the first is forgotten on
+purpose.
+
+What a connection lets a peer do is read one repo. What a service may
+be asked to do is a different thing, said in a signed record in the
+user's main repo. Connecting grants nothing.
 
 ## Workarounds
 
 ### 1. Logging in to a service
 
-**Built** for a key or a token that is typed (`geese::login`).
+**Built** for a key or a token that is typed (`geese::page`).
 **Designed** for OAuth.
 
 - **What.** Each service peer whose MCP server wants a credential
@@ -412,7 +451,7 @@ credential, which holds that one service's and no other.
   for its owner alone, and handed to the MCP server in its environment.
   Geese writes it in no record: a test types a key, runs a call through the
   server that was given it, and then reads every other file of the
-  install (every repo, the user's archive, the cards, the pins) and
+  install (every repo, the user's archive, every hello kept) and
   finds the key in none. That is a promise about Geese and not about
   the server: a tool's result is kept whole, so a server that sends its
   key back in one has put it in a record. When a server will not start,
@@ -919,16 +958,18 @@ peer; the finding stands for any watch that does.
 - **What it says.** Nothing about FastATP, and one more place where an
   address with a hash made a naming problem small.
 
-### 20. Peers are introduced by a folder of cards
+### 20. The first hello is carried by the user's browser
 
-**Built** (`geese::cards`).
+**Built** (`geese::connect`, `geese::page`, `geese::door`). It replaced
+a folder of cards that every peer of an install wrote to and read from,
+which no service running a peer of its own could ever have shared.
 
 - **What.** A peer that reads another needs four things nobody can know
   before that peer first starts: its DID, the public key of its
-  WireGuard interface, where to send to, and the DID of the desk kept
-  for the reader. Each peer writes them to a JSON file in a folder the
-  operator shares between the peers, and each reader pins what it read
-  (see "An install is config files with no secret in them" above).
+  WireGuard interface, where to send to, and the DID of the repo kept
+  for the reader. Geese calls that a hello, and a browser carries one
+  each way between two pages (see "A service is connected the way you
+  sign up to one" above).
 - **Whose limit.** FastATP's, between Geese's own peers. A `did:key` is
   a name that proves who signed something and says nothing about where
   its owner is. A capability record carries a reader's WireGuard key to
@@ -936,23 +977,33 @@ peer; the finding stands for any watch that does.
   two have met. Nothing in FastATP is the first hello. A `did:web` peer
   would say where it is, by needing a domain and a public web address,
   and nothing in Geese is public.
-- **Cost.** A folder every peer can write to, trusted at the moment of
-  introduction: whatever writes a card first under a name is believed.
-  That is the operator's say-so and no more. A peer rebuilt on purpose
-  has to have its pin deleted by hand on every peer that met it. And
-  because each desk is a repo with a key of its own (workaround 5), a
-  card lists a DID for every desk, and adding a service means the
-  user's peer opens a desk, writes a new card and is started
-  again.
-- **What it says.** Signing a card with its peer's key would not help:
-  a stranger signs a card for a key of its own just as well, and a peer
-  already met is held to its pin. What is missing is smaller. FastATP
-  could say what an introduction between two key-named peers holds (a
-  DID, a tunnel key, an address) and give it one format, so that two
-  FastATP applications are introduced the same way and a QR code or a
-  pasted line would do. How it travels stays outside FastATP, as it
-  should: an introduction is an act of the operator, never of the
-  network. Todo 0181 in FastATP's tracker.
+- **Cost.** Four, and each is plain on the pages themselves.
+  - The first hello is believed because the user pressed a button. The
+    service's page shows the DID that asks and the user's own Geese
+    shows its DID, and the user is asked to compare them. Nothing
+    checks that for them.
+  - Each page is on its peer's loopback address. One browser has to
+    reach both, so today the peers share a machine, or a test takes
+    each step in the container that serves it. A service running its
+    own peer would serve its page on its own domain, over HTTPS, and
+    the user's side would not change.
+  - The user's peer connects when it starts. It waits at its front
+    door until the model and every service in its config are
+    connected, and adding or dropping a name is an edit to that file
+    and a restart. A service peer and a model peer need no restart:
+    they are connected, disconnected and connected again as they run.
+  - A hello is not signed. A signature would add nothing: a stranger
+    signs a hello for a key of its own just as well. What ties the
+    answer to the question is the one-time value the user's peer made.
+- **What it says.** The handshake is small and is the same for a model,
+  a service and, in time, a service's real peer. What is missing is
+  that FastATP does not say what an introduction between two key-named
+  peers holds (a DID, a tunnel key, an address, the repo meant for the
+  other side) or give it one format, so that two FastATP applications
+  are introduced the same way and a QR code or a pasted line would do
+  as well as a redirect. How it travels stays outside FastATP, as it
+  should: an introduction is an act of a person, never of the network.
+  Todo 0181 in FastATP's tracker.
 
 ### 21. A peer is not told when its own repo changes
 

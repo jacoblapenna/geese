@@ -492,10 +492,16 @@ async fn the_dashboard_is_served_to_this_machine_and_nowhere_else() {
     let taken = geese::dashboard::serve(dashboard.clone(), "127.0.0.1:0".parse().unwrap())
         .await
         .unwrap();
-    let again = geese::dashboard::serve(dashboard, taken.at())
+    let again = geese::dashboard::serve(dashboard.clone(), taken.at())
         .await
         .unwrap_err();
     assert!(matches!(again, DashboardError::Listen { .. }), "{again}");
+    // told to listen on another of this machine's own addresses, it
+    // answers to that one
+    let aside = geese::dashboard::serve(dashboard, "127.0.0.2:0".parse().unwrap());
+    let aside = aside.await.unwrap();
+    let state = reqwest::get(format!("http://{}/api/state", aside.at()));
+    assert_eq!(state.await.unwrap().status().as_u16(), 200);
 
     // a service read and not signed for, and one signed for and not read
     let unknown = Dashboard::new(cast.me.clone(), views(&cast, &["mail"])).unwrap_err();

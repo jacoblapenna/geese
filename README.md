@@ -67,6 +67,10 @@ lets nothing else touch it.
 A service that ran a FastATP peer of its own would need none of it. It
 would open a repo for your assistant, your assistant would follow it, and
 it would follow yours. No container, no login page, no token to keep.
+So a service peer's container is treated as that peer already: it shares
+no folder with yours, it is connected on its own page the way you sign
+up to a service, and it is told of your peer and of nothing else you
+use.
 Geese is built for that world and bridges to this one, and it says so in
 the product wherever a piece exists only because of the bridge.
 
@@ -98,7 +102,6 @@ geese run --config /etc/geese/me.toml
 name = "me"
 role = "user"                 # user, model or service
 state = "/state"              # this peer's keys and repos
-cards = "/cards"              # shared by the peers of the install
 
 [tunnel]
 interface = "wg0"
@@ -106,9 +109,14 @@ port = 51820                              # WireGuard, UDP
 endpoint = "me.example.com:51820"         # where the other peers send to
 serve_port = 2583                         # repos, inside the tunnel only
 
-[peers]                       # the other peers, by the names on their cards
+[peers]                       # your own names for the peers you connect
 model = "model"
 services = ["time", "fetch"]
+
+[pages]                       # where each one's own page is
+model = "http://127.0.0.1:8101/"
+time = "http://127.0.0.1:8102/"
+fetch = "http://127.0.0.1:8103/"
 
 [dashboard]
 listen = "127.0.0.1:8080"     # the dashboard, on this machine only
@@ -117,13 +125,25 @@ archive = "/archive"          # the trail: proofs of what this peer signed or re
 
 Nothing in the file has a default that names a place, and it holds no
 peer's key and no secret two peers share: a peer mints its keys the first
-time it starts. The peers are
-introduced by what is public. Each writes a card (its DID, its WireGuard
-public key, where to send to, and the DID of each desk it keeps) to the
-folder they share, and reads the cards of the peers its config names. The
-first card read for a name that holds the desks its reader needs is
-pinned, and a card that later says another key under that name is
-refused. Each role has tables of its own:
+time it starts. Only the user's peer
+names other peers, and it shares no folder with any of them. A model
+peer's file and a service peer's file name nobody: each has `[page]`,
+the loopback address its own page listens on, and waits there.
+
+The peers are connected the way you sign up to a service. Open the
+user's peer at its `[dashboard]` address and it shows the model and each
+service with a Connect button. Connect sends your browser to that peer's
+own page with your peer's hello (its DID, its WireGuard public key,
+where to send to, and the DID of the one repo kept for that peer),
+which is all public. The page shows who is asking and waits for its
+button. Pressed, it keeps your hello and sends you back with its own.
+From then on the two read the one repo each keeps for the other. A
+peer already connected under a name is held to its DID and tunnel key;
+Disconnect on a peer's own page makes it forget yours. The dashboard
+opens once the model and every service are connected, and what was
+connected is kept, so a peer started again asks for nothing. Adding or
+dropping a service on your side is an edit to this file and a restart.
+Each role has tables of its own:
 `[dashboard]` (a loopback address to listen on and a folder for the
 archive) and, if wanted, `[concierge]` (the loop's limits) for the
 user's peer, `[model]` (an endpoint and a model's name,
@@ -133,17 +153,17 @@ for a service peer. A value under `[server.environment]` is handed to
 the server as written, so a key put there is a secret in the config
 file, and that file is then one to keep private. `[login]` is the other
 way to give a server a credential, and it keeps the key out of the
-config: a loopback address for the peer's own page, and the names of
-the environment variables the server reads a credential from. What is
-typed on that page is kept in the peer's state folder. A service peer
-with no `[login]` table serves no page. `geese run` brings
+config: the names of the environment variables the server reads a
+credential from. Each is typed on the service peer's own page and kept
+in that peer's state folder. `geese run` brings
 up the peer's WireGuard interface, so it needs `CAP_NET_ADMIN` and
 nothing else; in a container, drop every other capability.
 
 A whole install runs end to end this way, in containers: the user's
 peer, a model peer and a service peer, each started from
-its config file on a real WireGuard tunnel. The test does what a user
-does, through the user's peer: asks with no rules signed and sees
+its config file on a real WireGuard tunnel, sharing no volume. The test
+does what a user does: connects the model and the service on each one's
+own page, then, through the user's peer, asks with no rules signed and sees
 nothing sent, signs rules, asks, approves the call that waits, reads
 the answer, walks the call back to the words, then blocks the tool and
 watches the next call go nowhere.
@@ -161,8 +181,8 @@ tests/tunnel/run.sh
 ```
 
 Both need Docker with Compose and a Linux kernel with WireGuard, and the
-first needs `jq`. The containers, their networks and their volumes are
-removed when a test is done; the images it built stay in Docker.
+first needs `jq`. The containers and their networks are removed when a
+test is done; the images it built stay in Docker.
 
 What a user does, they do on a page the user's peer serves, to the
 machine it runs on and to nothing else: ask, take an ask back, set each
@@ -177,16 +197,19 @@ is for its own address and from its own page, because loopback is every
 page open in the browser, and the page is sent with a policy that lets
 it load only its own files. It is built into the `geese` binary:
 nothing is fetched from anywhere, and no Node runs. A service
-peer whose config has a `[login]` table serves a page of its own,
-linked from the dashboard and also on loopback only: what is typed
+peer whose config has a `[login]` table also asks, on its own page, for
+what its server needs. That page is linked from the dashboard and is on
+loopback only: what is typed
 there is kept in that one peer's folder and handed to that one server,
 and Geese writes it in no record. A server that sends its key back as a
 tool's result has put it in that result; Geese keeps a result whole.
 What is not built yet is logging in to a server
 through OAuth, and `geese add` with the one command that starts it all;
-until then each page, the dashboard and a service peer's own, opens
+until then each page, the dashboard and each peer's own, opens
 only in a browser on the machine or in the container its peer runs
-in. The
+in, and connecting takes one browser that reaches both: peers on one
+machine, or each step taken where its page is, as the install test
+does. The
 model peer speaks to any endpoint with the chat completions protocol, a
 local model served by Ollama or llama.cpp included. A small MCP server
 with harmless tools and no login (`standin-mcp`) is built beside `geese`
