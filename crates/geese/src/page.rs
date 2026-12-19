@@ -539,6 +539,9 @@ fn connection(page: &Page) -> Result<String, PageError> {
          <code>{}</code>, which it sends to at <code>{}</code>.</p><p>That peer reads the one \
          repo this {role} keeps for it, and this {role} reads the one repo that peer keeps \
          for it. It knows of no other peer.</p><p>This {role} is <code>{own}</code>.</p>\
+         <p class=\"note\">Disconnect is this {role}'s side only: it forgets that peer, \
+         stops reading it and lets nobody read this {role}. That peer goes on naming this \
+         {role} until its own config file no longer does, and can ask to connect again.</p>\
          <form method=\"post\" action=\"/disconnect\"><button class=\"quiet\">Disconnect\
          </button></form></section>",
         escaped(&user.did),

@@ -421,8 +421,9 @@ Three things fall out of it:
   service peer's folder after connecting and finds that one file.
 - **Either side can end it alone.** Disconnect on the service's page
   makes it forget the user's peer and evict its reader. The user
-  deleting a service's rules stops every call to it whether or not the
-  service agrees (see "The answer starts at no").
+  deleting a service's rules stops every call not yet written for it,
+  whether or not the service agrees. A call already written may still
+  run (see "A service is told only what the user let through").
 
 The hello coming back is taken only with a value the user's peer made
 for that one connection, once, within fifteen minutes. The page a peer

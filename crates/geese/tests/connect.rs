@@ -45,10 +45,27 @@ async fn a_hello_is_whole_or_it_is_refused() {
     let fields = whole.fields();
     let sent = query(fields.iter().map(|(name, value)| (*name, value.as_str())));
     assert!(!sent.contains('+') && !sent.contains('/') && !sent.contains(' '));
-    let read: BTreeMap<String, String> = fields
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), value.clone()))
+    // read back as whoever is sent it reads it: split, and each %XX a byte
+    let decoded = |text: &str| {
+        let mut bytes = Vec::new();
+        let mut rest = text.bytes();
+        while let Some(byte) = rest.next() {
+            if byte == b'%' {
+                let hex = [rest.next().unwrap(), rest.next().unwrap()];
+                let hex = std::str::from_utf8(&hex).unwrap();
+                bytes.push(u8::from_str_radix(hex, 16).unwrap());
+            } else {
+                bytes.push(byte);
+            }
+        }
+        String::from_utf8(bytes).unwrap()
+    };
+    let read: BTreeMap<String, String> = sent
+        .split('&')
+        .map(|pair| pair.split_once('=').unwrap())
+        .map(|(name, value)| (decoded(name), decoded(value)))
         .collect();
+    assert_eq!(read.len(), 5);
     assert_eq!(Hello::from_fields(&read).unwrap(), whole);
     assert_eq!(in_query("a b+c/d=é~"), "a%20b%2Bc%2Fd%3D%C3%A9~");
 
@@ -70,6 +87,24 @@ async fn a_hello_is_whole_or_it_is_refused() {
     wrong(|h| h.endpoint = "example.com".to_owned(), "not host:port");
     wrong(|h| h.endpoint = "example.com:0".to_owned(), "not host:port");
     wrong(|h| h.endpoint = ":51820".to_owned(), "not host:port");
+    // a host is a name or an address, and nothing a tunnel cannot be told
+    for host in [
+        "<script>x</script>",
+        "a b",
+        "-a.example.com",
+        "a..example.com",
+        "[::1",
+        "::1",
+    ] {
+        let mut hello = whole.clone();
+        hello.endpoint = format!("{host}:51820");
+        assert!(hello.checked().is_err(), "{host}");
+    }
+    for host in ["192.0.2.1", "[2001:db8::1]", "service", "a-b.example.com"] {
+        let mut hello = whole.clone();
+        hello.endpoint = format!("{host}:51820");
+        assert!(hello.checked().is_ok(), "{host}");
+    }
     wrong(|h| h.serve_port = 0, "port 0");
 
     for missing in ["did", "wgPublicKey", "endpoint", "servePort", "repo"] {

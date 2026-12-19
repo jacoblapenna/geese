@@ -503,6 +503,7 @@ impl Config {
         // every peer named has a page to be connected on, and no page
         // is given for a peer nobody named
         if let Role::User { pages, .. } = &role {
+            let mut places = BTreeSet::new();
             for peer in role.peers() {
                 let Some(page) = pages.get(peer) else {
                     return Err(says(format!(
@@ -516,8 +517,17 @@ impl Config {
                          address, a port and a closing /, as that peer's [page] listen says it"
                     )));
                 }
+                // one page is one peer's: two names for it would send
+                // the browser to the same peer for both
+                if !places.insert(page.as_str()) {
+                    return Err(says(format!(
+                        "gives {page:?} under [pages] more than once: every peer has a page of \
+                         its own"
+                    )));
+                }
             }
-            if let Some(stray) = pages.keys().find(|name| !names.contains(name.as_str())) {
+            let named = role.peers();
+            if let Some(stray) = pages.keys().find(|name| !named.contains(&name.as_str())) {
                 return Err(says(format!(
                     "gives a page for {stray:?} under [pages], which [peers] does not name"
                 )));

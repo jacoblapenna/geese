@@ -386,6 +386,18 @@ async fn three_config_files_make_an_install_that_answers() {
     assert!(!shown.contains("<script"), "{shown}");
     let css = browser.get(format!("{base}/connect.css")).send().await;
     assert!(css.unwrap().text().await.unwrap().contains("--primary"));
+    // a door told to listen on another of this machine's own addresses
+    // answers to that one
+    let aside = geese::door::Door {
+        name: "me".to_owned(),
+        did: own_did.clone(),
+        seats: Vec::new(),
+        connections: geese::connect::Connections::open(&at.join("aside")),
+    };
+    let aside = geese::door::serve(aside, "127.0.0.2:0".parse().unwrap());
+    let aside = aside.await.unwrap();
+    let shown = browser.get(format!("http://{}/connect", aside.at()));
+    assert_eq!(shown.send().await.unwrap().status().as_u16(), 200);
     let none = browser.get(format!("{base}/connect/nobody")).send().await;
     assert_eq!(none.unwrap().status().as_u16(), 404);
     // a hello comes back only with a state given out here, and once
@@ -772,7 +784,8 @@ async fn a_peer_that_cannot_have_what_its_role_needs_does_not_start() {
     let at = folder.path();
     let servers = Servers::default();
     let nowhere: SocketAddr = "127.0.0.1:1".parse().unwrap();
-    let me = stand(&servers, user_at(at, nowhere, &[("broken", nowhere)])).await;
+    let elsewhere: SocketAddr = "127.0.0.1:2".parse().unwrap();
+    let me = stand(&servers, user_at(at, nowhere, &[("broken", elsewhere)])).await;
     // a server that is no MCP server is found out when somebody is
     // connected, which is when it is first run
     let tool = stand(&servers, service(at, "broken", "/nonexistent/server")).await;

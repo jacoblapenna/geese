@@ -169,12 +169,7 @@ impl Hello {
             let key = short(&self.wg_public_key);
             return wrong(format!("{key:?} is not a WireGuard public key"));
         }
-        let port = self.endpoint.rsplit_once(':');
-        let sent_to = port.is_some_and(|(host, port)| {
-            let named = !host.is_empty() && host.len() <= 255;
-            named && port.parse::<u16>().is_ok_and(|port| port != 0)
-        });
-        if !sent_to {
+        if !is_endpoint(&self.endpoint) {
             return wrong(format!("{:?} is not host:port", short(&self.endpoint)));
         }
         if self.serve_port == 0 {
@@ -218,6 +213,31 @@ impl Hello {
         };
         hello.checked()
     }
+}
+
+/// Whether `endpoint` is where a peer can be sent to: `host:port`,
+/// where the host is a name (letters, digits, hyphens and dots), an
+/// IPv4 address, or an IPv6 address in brackets, and the port is not 0.
+///
+/// A hello comes from another peer and is kept, and the tunnel is told
+/// its endpoint each time this peer starts. So what is kept is only
+/// what a tunnel can be told.
+#[must_use]
+pub fn is_endpoint(endpoint: &str) -> bool {
+    let Some((host, port)) = endpoint.rsplit_once(':') else {
+        return false;
+    };
+    let bracketed = host.strip_prefix('[').and_then(|v6| v6.strip_suffix(']'));
+    let named = match bracketed {
+        Some(v6) => v6.parse::<std::net::Ipv6Addr>().is_ok(),
+        None => {
+            let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
+            let whole =
+                |label: &str| !label.is_empty() && !label.starts_with('-') && !label.ends_with('-');
+            (1..=253).contains(&host.len()) && host.chars().all(plain) && host.split('.').all(whole)
+        }
+    };
+    named && port.parse::<u16>().is_ok_and(|port| port != 0)
 }
 
 /// `text` as it may stand in a query: every byte that is not a letter,

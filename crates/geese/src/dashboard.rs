@@ -648,7 +648,11 @@ impl Dashboard {
     /// The routes, for requests that say they are for `at`.
     pub(crate) fn router(self, at: SocketAddr) -> Router {
         let port = at.port();
+        // the address listened on first: every address from 127.0.0.1
+        // to 127.255.255.254 is this machine, and the dashboard has to
+        // answer to the one it was told to listen on
         let hosts = [
+            at.to_string(),
             format!("127.0.0.1:{port}"),
             format!("localhost:{port}"),
             format!("[::1]:{port}"),
@@ -684,7 +688,7 @@ fn call_named(body: &Value) -> Result<Ref, Refused> {
 
 /// Refuse a request that did not come from this interface's own page or
 /// from someone at this machine's own command line.
-async fn guard(State(hosts): State<Arc<[String; 3]>>, request: Request, next: Next) -> Response {
+async fn guard(State(hosts): State<Arc<[String; 4]>>, request: Request, next: Next) -> Response {
     let headers = request.headers();
     let text = |name: header::HeaderName| headers.get(name).and_then(|value| value.to_str().ok());
     let refuse = |why: &str| Refused::new(StatusCode::FORBIDDEN, why).into_response();

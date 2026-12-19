@@ -492,7 +492,7 @@ async fn a_page_connects_only_a_whole_hello_that_goes_back_to_this_machine() {
     assert_eq!(page.post("/connect", "%").await.0, 400);
     assert_eq!(page.accept.connections.get(USER).unwrap(), None);
 
-    // what is asked is shown as text, whatever it holds
+    // an address no tunnel could be told is no hello, and is said as text
     let sly = Hello {
         endpoint: "<script>x</script>:1".to_owned(),
         ..user
@@ -500,7 +500,8 @@ async fn a_page_connects_only_a_whole_hello_that_goes_back_to_this_machine() {
     let (status, _, html) = page
         .get(&format!("/connect?{}", asking(&sly, "abc", back)))
         .await;
-    assert_eq!(status, 200);
+    assert_eq!(status, 400);
+    assert!(html.contains("not host:port"), "{html}");
     assert!(!html.contains("<script>"), "{html}");
 
     // what is kept and cannot be read is said to be that

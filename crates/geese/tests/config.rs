@@ -298,6 +298,17 @@ fn every_peer_named_has_a_page_on_this_machine_and_no_other_has() {
     );
     let said = refused(top, &stray);
     assert!(said.contains("a page for \"weather\""), "{said}");
+    // its own name is no peer it connects
+    let own = USER.replace(
+        "[dashboard]",
+        "me = \"http://127.0.0.1:8104/\"\n[dashboard]",
+    );
+    let said = refused(top, &own);
+    assert!(said.contains("a page for \"me\""), "{said}");
+    // and one page is one peer's
+    let shared = USER.replace("8103", "8102");
+    let said = refused(top, &shared);
+    assert!(said.contains("more than once"), "{said}");
     for page in [
         "http://127.0.0.1:8102",
         "https://127.0.0.1:8102/",

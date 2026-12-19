@@ -76,7 +76,7 @@ pub struct Door {
 struct Front {
     door: Arc<Door>,
     states: States,
-    hosts: Arc<[String; 3]>,
+    hosts: Arc<[String; 4]>,
     dashboard: Arc<OnceLock<Router>>,
 }
 
@@ -126,7 +126,11 @@ pub async fn serve(door: Door, at: SocketAddr) -> Result<Serving, DashboardError
     let front = Front {
         door: Arc::new(door),
         states: States::default(),
+        // the address listened on first: every address from 127.0.0.1
+        // to 127.255.255.254 is this machine, and the door has to
+        // answer to the one it was told to listen on
         hosts: Arc::new([
+            at.to_string(),
             format!("127.0.0.1:{port}"),
             format!("localhost:{port}"),
             format!("[::1]:{port}"),
