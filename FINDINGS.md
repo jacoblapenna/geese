@@ -144,6 +144,35 @@ what ties a request to a key, is not built yet.
 With MCP, the usual shape is one agent process holding every service's
 token, each good until someone remembers to revoke it at that service.
 
+### A copy that mends itself and never goes backwards
+
+**Built** (`geese::watch`, tested through FastATP's own doorman).
+
+Each peer keeps a verified copy of every repo it reads and decides from
+the copy. Nothing is held that the repo's own key did not sign, and a
+repo offered under another peer's name is refused whole.
+
+The copy is the whole repo as it stands, so a record its owner deleted
+is gone from it. That is what makes "absence is revocation" true in
+practice: an approval that was withdrawn approves nothing, without
+anyone sending a message to say so.
+
+When a frame is lost, spoiled or refused, or the stream ends, the copy
+fetches the owner's whole repo again, verifies it and carries on. Until
+it can, it keeps what it last verified and says in plain words what is
+wrong. A peer that was never admitted finds out it has been by trying
+again; nothing is restarted.
+
+It also keeps its place in a small file. A signed state stays validly
+signed for ever, so a copy started again with nothing to compare against
+would take an old repo, deleted approvals and all, if that is what it
+was shown first. With its place kept it refuses anything older, and a
+test shows both halves: refused with the file, taken without it.
+
+Almost none of this is Geese's own code. FastATP's `RepoMirror` does the
+verifying, the ordering and the refusing; Geese supplies the loop around
+it (about 150 lines).
+
 ## Workarounds
 
 ### 1. Logging in to a service
@@ -328,3 +357,62 @@ check holds every copy to its original.
   and is to be raised with FastATP; no public issue is open for it yet.
   Until it lands the wrapper is the honest form, because a list the
   lexicon cannot check is worse.
+
+### 10. A stream open at eviction runs on while the tunnel stands
+
+**Not worked around.** Pinned by a test
+(`known_gap_a_stream_open_at_eviction_runs_on_while_the_tunnel_stands`)
+that fails the day FastATP closes it.
+
+- **What.** FastATP's doorman checks a reader when it opens a stream or
+  fetches a repo, and not again. Evicting a reader deletes its
+  capability and refuses everything it asks from then on, but a stream
+  it already had open keeps delivering. What ends that stream is the
+  reader's WireGuard tunnel being taken down.
+- **Whose limit.** FastATP's. It follows from the same assumption as
+  workaround 5: one gated repo per interface, where evicting a reader
+  always takes its tunnel away.
+- **Cost.** With a desk per audience, a peer admitted to two desks on
+  one host and evicted from one keeps its tunnel, for the other. If it
+  had a stream open on the first desk, it goes on receiving that desk's
+  new records until the stream breaks for some other reason. A reader
+  evicted from its only desk on a host loses the tunnel and the stream
+  with it. In the cast Geese ships, a service reads one desk on each
+  host, so removing a service always cuts it off. The case that leaks is
+  a peer the user keeps for one purpose and removes for another, which
+  today means the concierge.
+- **What Geese does.** Nothing clever. The way to cut the stream from
+  the application is to stop hosting the desk and host it again, which
+  drops every reader and leaves two live handles on one repo. That is a
+  kludge on a security boundary, and it would hide the gap. The limit is
+  stated here and in the documentation for `Host::evict`.
+- **What it says.** A real gap, and FastATP's to close: the server that
+  holds the stream is the one that knows the capability is gone.
+  Dropping a subscriber when its capability is deleted is in keeping
+  with "absence is revocation", and needs no change to the philosophy.
+  To be raised with FastATP; no public issue is open yet.
+
+### 11. The follower FastATP ships cannot see a deletion
+
+**Built** (`geese::watch`).
+
+- **What.** FastATP's `PeerApp` follows a repo and hands each new or
+  changed record to a handler. It does not report deletions, and it
+  gives the application no way to ask what the repo holds now. Geese
+  decides from what is present (rules in force, approvals not
+  withdrawn), so it does not use `PeerApp` to follow. It runs FastATP's
+  lower-level `RepoMirror` in a loop of its own.
+- **Whose limit.** FastATP's, in its high-level interface only. The
+  layer below has everything needed.
+- **Cost.** About 150 lines that re-make what `PeerApp` already does
+  inside: reconnect, recover from a gap, save the place. And Geese does
+  without the rest of `PeerApp` (handlers, calls, private channels),
+  because using it for some repos and a second follower for others would
+  mean two of everything.
+- **What it says.** FastATP's own tenet is that absence is revocation,
+  and its friendliest interface cannot observe an absence. An
+  application built on handlers alone would keep honouring a record
+  after its owner deleted it. Two small additions would close it without
+  changing the philosophy: a handler for deletions, and read access to
+  the verified copy a follow already keeps. To be raised with FastATP;
+  no public issue is open yet.

@@ -272,6 +272,12 @@ impl Host {
     /// the interface unless another desk here still admits that key.
     /// Answers whether it was a reader.
     ///
+    /// From here on the reader is refused whatever it asks of this desk.
+    /// A stream it already had open is ended by its tunnel going, so one
+    /// that another desk here still admits keeps that stream until it
+    /// breaks: FastATP checks a reader when a stream opens and not again
+    /// (`FINDINGS.md`, workaround 10).
+    ///
     /// # Errors
     ///
     /// When no desk of that name is open here, or the record or the

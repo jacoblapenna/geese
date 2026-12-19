@@ -1,0 +1,587 @@
+//! A watch of another peer's repo, read through FastATP's own doorman.
+//!
+//! The producer is a real [`Host`] with real keys. The wire between the
+//! two is the one thing stood in for: a source that asks the producer's
+//! server directly, arriving from the address a WireGuard tunnel would
+//! give it, and that a test can make lose, spoil or end what it carries.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test fails by panicking"
+)]
+
+use std::net::IpAddr;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use fastatp::BoxFuture;
+use fastatp::authz::{MemoryWireGuard, WireGuardInterface, overlay_address};
+use fastatp::crypto::{SIGNING_ALGORITHM, Signer};
+use fastatp::dagcbor::Value;
+use fastatp::server::{
+    FIREHOSE_PATH, GET_REPO_PATH, PeerServer, RepoHandle, Request, SEQ_HEADER, Subscription,
+};
+use fastatp::source::{Checkpoint, FrameSource, SourceError};
+use geese::host::{Host, Reader};
+use geese::watch::{Following, Pace, Watch, WatchError};
+
+const NOTE: &str = "com.example.note";
+
+/// What a test can do to the wire.
+#[derive(Debug, Default)]
+struct Faults {
+    /// Frames to lose before delivering one.
+    lose: AtomicUsize,
+    /// Frames to deliver as bytes that are no frame at all.
+    spoil: AtomicUsize,
+    /// Streams to end early, as a producer closing would.
+    end: AtomicUsize,
+    /// Fetches to answer with an older copy, kept in `old`.
+    stale: AtomicUsize,
+    old: std::sync::Mutex<Option<Checkpoint>>,
+    /// How many times the whole repo was fetched.
+    fetches: AtomicUsize,
+}
+
+fn take(count: &AtomicUsize) -> bool {
+    count
+        .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+            left.checked_sub(1)
+        })
+        .is_ok()
+}
+
+/// One peer's reading of a repo on `server`, through the tunnel of `key`.
+struct Wire {
+    server: PeerServer,
+    from: IpAddr,
+    did: String,
+    cursor: Option<i64>,
+    stream: Option<Subscription>,
+    faults: Arc<Faults>,
+}
+
+impl Wire {
+    fn new(host: &Host, key: &str, did: &str) -> (Wire, Arc<Faults>) {
+        let faults = Arc::new(Faults::default());
+        let wire = Wire {
+            server: host.server().clone(),
+            from: IpAddr::V6(overlay_address(key).unwrap()),
+            did: did.to_owned(),
+            cursor: None,
+            stream: None,
+            faults: faults.clone(),
+        };
+        (wire, faults)
+    }
+}
+
+impl FrameSource for Wire {
+    fn open(&mut self) -> BoxFuture<'_, Result<(), SourceError>> {
+        Box::pin(async move {
+            let mut request = Request::get(FIREHOSE_PATH)
+                .with_query("did", &self.did)
+                .with_remote(self.from);
+            if let Some(cursor) = self.cursor {
+                request = request.with_query("cursor", cursor.to_string());
+            }
+            self.stream = Some(self.server.subscribe(&request).await);
+            Ok(())
+        })
+    }
+
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, SourceError>> {
+        Box::pin(async move {
+            loop {
+                let Some(stream) = self.stream.as_mut() else {
+                    return Ok(None);
+                };
+                if take(&self.faults.end) {
+                    self.stream = None;
+                    return Ok(None);
+                }
+                let Some(frame) = stream.next().await else {
+                    return Ok(None);
+                };
+                if take(&self.faults.lose) {
+                    continue;
+                }
+                if take(&self.faults.spoil) {
+                    return Ok(Some(b"not a frame".to_vec()));
+                }
+                return Ok(Some(frame));
+            }
+        })
+    }
+
+    fn advance(&mut self, cursor: i64) {
+        self.cursor = Some(cursor);
+    }
+
+    fn checkpoint<'a>(
+        &'a mut self,
+        did: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Checkpoint>, SourceError>> {
+        Box::pin(async move {
+            self.faults.fetches.fetch_add(1, Ordering::SeqCst);
+            let request = Request::get(GET_REPO_PATH)
+                .with_query("did", did)
+                .with_remote(self.from);
+            let answer = self.server.handle(request).await;
+            if answer.status != 200 {
+                return Err(SourceError::Checkpoint {
+                    url: GET_REPO_PATH.to_owned(),
+                    reason: format!("status {}", answer.status),
+                });
+            }
+            let seq = answer.header(SEQ_HEADER).unwrap().parse().unwrap();
+            let fresh = Checkpoint::new(answer.body).at(seq);
+            let mut old = self.faults.old.lock().unwrap();
+            if take(&self.faults.stale) {
+                return Ok(old.clone());
+            }
+            old.get_or_insert_with(|| fresh.clone());
+            Ok(Some(fresh))
+        })
+    }
+
+    fn close(&mut self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.stream = None;
+        })
+    }
+}
+
+fn quick() -> Pace {
+    Pace {
+        first: Duration::from_millis(5),
+        most: Duration::from_millis(40),
+    }
+}
+
+fn reader() -> Reader {
+    Reader {
+        did: Signer::generate(SIGNING_ALGORITHM).did_key(),
+        wg_public_key: MemoryWireGuard::new().public_key().unwrap(),
+    }
+}
+
+/// A producer with one desk and a reader admitted to it.
+async fn producer(state: &Path) -> (Host, RepoHandle, Reader) {
+    let host = Host::open(state, Arc::new(MemoryWireGuard::new()))
+        .await
+        .unwrap();
+    let desk = host.desk("notes").await.unwrap();
+    let reader = reader();
+    host.admit("notes", &reader).await.unwrap();
+    (host, desk, reader)
+}
+
+async fn note(desk: &RepoHandle, rkey: &str, text: &str) {
+    let record =
+        fastatp::json::to_value(&serde_json::json!({ "$type": NOTE, "text": text })).unwrap();
+    desk.put_record(NOTE, rkey, record).await.unwrap();
+}
+
+/// The notes the watch holds, as `rkey=text`.
+async fn notes(watch: &Watch) -> Vec<String> {
+    let copy = watch.read().await;
+    copy.entries()
+        .keys()
+        .filter_map(|path| path.strip_prefix("com.example.note/"))
+        .map(|rkey| {
+            let record = copy.get_record(NOTE, rkey).unwrap().unwrap();
+            let text = record.get("text").and_then(Value::as_str).unwrap();
+            format!("{rkey}={text}")
+        })
+        .collect()
+}
+
+/// Wait until the watch has reached the producer, holds exactly
+/// `expected` and reports no trouble.
+async fn holds(watch: &Watch, expected: &[&str]) {
+    let mut changes = watch.changes();
+    let arrived = async {
+        loop {
+            let following = watch.following();
+            let current = following.held.is_some() && following.trouble.is_none();
+            if current && notes(watch).await == expected {
+                return;
+            }
+            changes.changed().await.unwrap();
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(10), arrived)
+        .await
+        .is_err()
+    {
+        panic!(
+            "the watch holds {:?} with {:?}, not {expected:?}",
+            notes(watch).await,
+            watch.following()
+        );
+    }
+}
+
+/// Wait until the watch reports trouble that mentions `about`, and
+/// answer with how it is going then.
+async fn troubled(watch: &Watch, about: &str) -> Following {
+    let mut changes = watch.changes();
+    let found = changes.wait_for(|following| {
+        following
+            .trouble
+            .as_ref()
+            .is_some_and(|trouble| trouble.contains(about))
+    });
+    match tokio::time::timeout(Duration::from_secs(10), found).await {
+        Ok(following) => following.unwrap().clone(),
+        Err(_) => panic!("no trouble about {about:?}: {:?}", watch.following()),
+    }
+}
+
+#[tokio::test]
+async fn a_watch_holds_what_was_there_and_what_comes() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    note(&desk, "a", "before").await;
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+
+    let watch = Watch::start(desk.did(), wire, None, quick()).unwrap();
+
+    assert_eq!(watch.did(), desk.did());
+    holds(&watch, &["a=before"]).await;
+    note(&desk, "b", "after").await;
+    holds(&watch, &["a=before", "b=after"]).await;
+    note(&desk, "a", "changed").await;
+    holds(&watch, &["a=changed", "b=after"]).await;
+    let following = watch.following();
+    assert_eq!(following.held.unwrap().rev, desk.repo().await.rev());
+}
+
+#[tokio::test]
+async fn a_record_its_owner_deleted_is_gone_from_the_watch() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    note(&desk, "a", "kept").await;
+    note(&desk, "b", "withdrawn").await;
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let watch = Watch::start(desk.did(), wire, None, quick()).unwrap();
+    holds(&watch, &["a=kept", "b=withdrawn"]).await;
+
+    desk.delete_record(NOTE, "b").await.unwrap();
+
+    holds(&watch, &["a=kept"]).await;
+}
+
+#[tokio::test]
+async fn a_lost_frame_is_made_up_from_the_whole_repo() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    let (wire, faults) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let watch = Watch::start(desk.did(), wire, None, quick()).unwrap();
+    holds(&watch, &[]).await;
+    let before = faults.fetches.load(Ordering::SeqCst);
+
+    faults.lose.store(1, Ordering::SeqCst);
+    note(&desk, "a", "lost on the way").await;
+    note(&desk, "b", "arrived").await;
+
+    holds(&watch, &["a=lost on the way", "b=arrived"]).await;
+    assert!(faults.fetches.load(Ordering::SeqCst) > before);
+}
+
+#[tokio::test]
+async fn bytes_that_are_no_frame_change_nothing_and_are_recovered_from() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    note(&desk, "a", "held").await;
+    let (wire, faults) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let watch = Watch::start(desk.did(), wire, None, quick()).unwrap();
+    holds(&watch, &["a=held"]).await;
+
+    faults.spoil.store(1, Ordering::SeqCst);
+    note(&desk, "b", "spoiled on the way").await;
+
+    holds(&watch, &["a=held", "b=spoiled on the way"]).await;
+}
+
+#[tokio::test]
+async fn a_stream_that_ends_is_opened_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    let (wire, faults) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let watch = Watch::start(desk.did(), wire, None, quick()).unwrap();
+    holds(&watch, &[]).await;
+
+    faults.end.store(3, Ordering::SeqCst);
+    note(&desk, "a", "after the end").await;
+
+    holds(&watch, &["a=after the end"]).await;
+    assert_eq!(faults.end.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_peer_not_admitted_holds_nothing_and_says_why_until_it_is() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, _) = producer(folder.path()).await;
+    note(&desk, "a", "for readers").await;
+    let late = reader();
+    let (wire, _) = Wire::new(&host, &late.wg_public_key, desk.did());
+    let watch = Watch::start(desk.did(), wire, None, quick()).unwrap();
+
+    let following = troubled(&watch, "404").await;
+    assert_eq!(following.held, None);
+    assert!(notes(&watch).await.is_empty());
+
+    // nothing is restarted: the watch finds out by trying again
+    host.admit("notes", &late).await.unwrap();
+    holds(&watch, &["a=for readers"]).await;
+}
+
+#[tokio::test]
+async fn a_reader_evicted_stops_seeing_and_keeps_what_it_verified() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    note(&desk, "a", "seen").await;
+    let (wire, faults) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let watch = Watch::start(desk.did(), wire, None, quick()).unwrap();
+    holds(&watch, &["a=seen"]).await;
+
+    host.evict("notes", &reader.did).await.unwrap();
+    // its tunnel is gone with its last desk, and the stream with it
+    faults.end.store(1, Ordering::SeqCst);
+    note(&desk, "b", "after eviction").await;
+
+    let following = troubled(&watch, "404").await;
+    assert!(following.held.is_some());
+    assert_eq!(notes(&watch).await, ["a=seen"]);
+}
+
+#[tokio::test]
+async fn known_gap_a_stream_open_at_eviction_runs_on_while_the_tunnel_stands() {
+    // FastATP's doorman checks a reader when a stream opens and not
+    // again. What ends an evicted reader's stream is its tunnel going,
+    // and a tunnel stays while any other desk here admits the same key.
+    // FINDINGS.md, workaround 10. When this test fails, FastATP has
+    // closed the gap and the workaround's text can go.
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    host.desk("other").await.unwrap();
+    host.admit("other", &reader).await.unwrap();
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let watch = Watch::start(desk.did(), wire, None, quick()).unwrap();
+    holds(&watch, &[]).await;
+
+    host.evict("notes", &reader.did).await.unwrap();
+    note(&desk, "a", "written after eviction").await;
+
+    holds(&watch, &["a=written after eviction"]).await;
+}
+
+#[tokio::test]
+async fn a_repo_signed_by_another_key_is_never_held() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    note(&desk, "a", "another peer's").await;
+    let claimed = Signer::generate(SIGNING_ALGORITHM).did_key();
+    // a wire that answers for the DID asked with another repo's bytes
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let lying = Lying(wire, desk.did().to_owned());
+
+    let watch = Watch::start(&claimed, lying, None, quick()).unwrap();
+
+    let following = troubled(&watch, "commit is for").await;
+    assert_eq!(following.held, None);
+    assert!(notes(&watch).await.is_empty());
+}
+
+/// A wire that serves one repo whatever DID it is asked for.
+struct Lying(Wire, String);
+
+impl FrameSource for Lying {
+    fn open(&mut self) -> BoxFuture<'_, Result<(), SourceError>> {
+        self.0.open()
+    }
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, SourceError>> {
+        self.0.next()
+    }
+    fn advance(&mut self, cursor: i64) {
+        self.0.advance(cursor);
+    }
+    fn checkpoint<'a>(
+        &'a mut self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Checkpoint>, SourceError>> {
+        self.0.checkpoint(&self.1)
+    }
+    fn close(&mut self) -> BoxFuture<'_, ()> {
+        self.0.close()
+    }
+}
+
+#[tokio::test]
+async fn a_watch_started_again_takes_nothing_older_than_it_held() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    let place = folder.path().join("follows").join("notes.json");
+    note(&desk, "a", "approved").await;
+
+    // the first watch sees the record, then sees it deleted
+    let (wire, faults) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let watch = Watch::start(desk.did(), wire, Some(place.clone()), quick()).unwrap();
+    holds(&watch, &["a=approved"]).await;
+    let old = faults.old.lock().unwrap().clone().unwrap();
+    desk.delete_record(NOTE, "a").await.unwrap();
+    holds(&watch, &[]).await;
+    drop(watch);
+
+    // the second is shown the old repo, validly signed, record and all
+    let (wire, faults) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    *faults.old.lock().unwrap() = Some(old);
+    faults.stale.store(2, Ordering::SeqCst);
+    let watch = Watch::start(desk.did(), wire, Some(place), quick()).unwrap();
+
+    let following = troubled(&watch, "not newer than").await;
+    assert_eq!(following.held, None);
+    assert!(notes(&watch).await.is_empty());
+    // and the current one, when it comes, is taken
+    holds(&watch, &[]).await;
+    assert!(watch.following().held.is_some());
+}
+
+#[tokio::test]
+async fn without_a_place_kept_the_first_state_shown_is_taken() {
+    // what the test above would be without the file: the reason to keep it
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    note(&desk, "a", "approved").await;
+    let (wire, faults) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let watch = Watch::start(desk.did(), wire, None, quick()).unwrap();
+    holds(&watch, &["a=approved"]).await;
+    let old = faults.old.lock().unwrap().clone().unwrap();
+    desk.delete_record(NOTE, "a").await.unwrap();
+    holds(&watch, &[]).await;
+    drop(watch);
+
+    let (wire, faults) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    *faults.old.lock().unwrap() = Some(old);
+    faults.stale.store(1, Ordering::SeqCst);
+    faults.end.store(usize::MAX, Ordering::SeqCst);
+    let watch = Watch::start(desk.did(), wire, None, quick()).unwrap();
+
+    let mut changes = watch.changes();
+    changes
+        .wait_for(|following| following.held.is_some())
+        .await
+        .unwrap();
+    assert_eq!(notes(&watch).await, ["a=approved"]);
+}
+
+#[tokio::test]
+async fn a_place_that_cannot_be_read_stops_the_watch_from_starting() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    let start = |place: &Path| {
+        let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+        Watch::start(desk.did(), wire, Some(place.to_owned()), quick())
+    };
+
+    for (name, text) in [
+        ("torn.json", "{\"rev\": \"3l"),
+        ("no-rev.json", "{\"data\": \"bafy\"}"),
+        ("no-data.json", "{\"rev\": \"3lxyz\"}"),
+        (
+            "bad-data.json",
+            "{\"rev\": \"3lxyz\", \"data\": \"not a cid\"}",
+        ),
+    ] {
+        let place = folder.path().join(name);
+        std::fs::write(&place, text).unwrap();
+        let refused = start(&place).unwrap_err();
+        assert!(matches!(refused, WatchError::Kept { .. }), "{name}");
+        assert!(refused.to_string().contains(name));
+    }
+    // a folder where the file should be is not "nothing kept yet"
+    assert!(matches!(
+        start(folder.path()).unwrap_err(),
+        WatchError::Kept { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_place_that_cannot_be_saved_is_trouble_and_the_watch_goes_on() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    note(&desk, "a", "seen").await;
+    // a folder that may be read and not written
+    let locked = folder.path().join("follows");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let place = locked.join("notes.json");
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+
+    let watch = Watch::start(desk.did(), wire, Some(place), quick()).unwrap();
+
+    troubled(&watch, "could not be saved").await;
+    let mut changes = watch.changes();
+    changes
+        .wait_for(|following| following.held.is_some())
+        .await
+        .unwrap();
+    assert_eq!(notes(&watch).await, ["a=seen"]);
+}
+
+#[tokio::test]
+async fn only_a_repo_named_by_a_key_is_watched() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+
+    let refused = Watch::start("did:web:example.com", wire, None, quick()).unwrap_err();
+
+    assert!(matches!(refused, WatchError::NotAKey(did) if did == "did:web:example.com"));
+}
+
+#[tokio::test]
+async fn a_wire_that_cannot_fetch_or_place_a_repo_is_trouble() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let watch = Watch::start(desk.did(), Blind(wire, None), None, quick()).unwrap();
+    troubled(&watch, "no way to fetch").await;
+
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let car = desk.repo().await.export_car().unwrap();
+    let unplaced = Some(Checkpoint::new(car));
+    let watch = Watch::start(desk.did(), Blind(wire, unplaced), None, quick()).unwrap();
+    let following = troubled(&watch, "where its repo is").await;
+    assert_eq!(following.held, None);
+}
+
+/// A wire whose fetch answers with what it was given.
+struct Blind(Wire, Option<Checkpoint>);
+
+impl FrameSource for Blind {
+    fn open(&mut self) -> BoxFuture<'_, Result<(), SourceError>> {
+        self.0.open()
+    }
+    fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, SourceError>> {
+        self.0.next()
+    }
+    fn checkpoint<'a>(
+        &'a mut self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Option<Checkpoint>, SourceError>> {
+        let answer = self.1.clone();
+        Box::pin(async move { Ok(answer) })
+    }
+    fn close(&mut self) -> BoxFuture<'_, ()> {
+        self.0.close()
+    }
+}
