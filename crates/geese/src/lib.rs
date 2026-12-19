@@ -6,7 +6,7 @@
 //!
 //! The rules the design keeps are in `AGENTS.md` at the root of the
 //! repository. The short form: a model only proposes, a tool call is a
-//! signed record checked against a capability the user signed, and a
+//! signed record written for a service only if the user's rules allow it, and a
 //! service's token never leaves the one container that uses it.
 
 pub mod archive;
@@ -16,6 +16,7 @@ pub mod concierge;
 pub mod config;
 pub mod custody;
 pub mod dashboard;
+pub mod gate;
 pub mod host;
 pub mod identity;
 pub mod inference;

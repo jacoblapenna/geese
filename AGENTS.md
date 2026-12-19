@@ -32,8 +32,12 @@ the pull request and proceed.
 5. **Default is deny.** Every tool needs the user's signed approval until the
    user relaxes it. An MCP server's own "read-only" label is its claim, not
    a fact.
-6. **Absence is revocation.** A service peer does nothing without a current
-   capability it can read.
+6. **Absence is revocation.** With no rules record from the user for a
+   service, nothing is written where that service reads. One piece of
+   code, the gate, does all such writing, and it reads the user's rules
+   before each write. The service peer does not check the rules itself:
+   what that gives up is in [`FINDINGS.md`](FINDINGS.md), under "A
+   service is told only what the user let through".
 7. **No default hostnames.** Every service, model endpoint and peer address
    is the operator's configuration.
 8. **Nothing is public.** Every pair of peers that talks does so over a
@@ -51,6 +55,7 @@ the pull request and proceed.
 | A token, API key or password read anywhere but its own service peer | The token stays in that container. Other peers ask by record. |
 | The concierge or a model calling a service directly | A Call record the service peer follows, and a Result record back. |
 | A tool call that runs without a capability check | Check it against the capability in the user's repo, and refuse by default. |
+| A write to a repo a service reads, anywhere but the gate | Hand the call to the gate, which reads the user's rules first. |
 | A shared signing key, or one peer writing another's repo | A record in the owner's repo naming what the other may do. |
 | A hostname, port or model name as a default | A required setting, with `example.com` in the docs. |
 | A peer listening on `0.0.0.0` or a public address | A tunnel between the two peers that need it. |

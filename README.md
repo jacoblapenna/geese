@@ -28,12 +28,14 @@ Geese is a personal executive assistant you host yourself, built on
 [FastATP](https://github.com/jacoblapenna/fastatp).
 
 - **The model never holds a credential.** A model can only propose. Each
-  tool call is a signed record, checked against a capability before any
-  service acts on it.
-- **Capabilities are declarative, and they are signed records too.** Each
-  service you connect has its own: which tools may run, which need an
-  approval you sign with a key the agent does not have, and the
-  housekeeping, such as how long its chain of custody is kept.
+  tool call is a signed record, and it is written where a service can
+  read it only if your rules let it through.
+- **Permissions are declarative, and they are signed records too.** Each
+  service you connect has one record in a repo only your peer reads:
+  which tools are allowed, which need your approval each time, which
+  are never called. With no record, nothing is written to that service
+  at all. A call that needs approval waits in your repo, and the service
+  does not learn of it until you say yes.
 - **Each service's token lives in one container** and crosses one wire,
   from that container to that service. (That last wire is out of our
   hands. If a service adopted a FastATP peer in place of MCP, no secret
@@ -48,7 +50,7 @@ Geese is a personal executive assistant you host yourself, built on
 
 | Peer | What it does |
 | --- | --- |
-| You | Your own peer. It holds your keys, keeps each service's rules, signs approvals for what needs one, and runs the concierge: the loop that turns what you ask into requests to a model and calls to services. It holds no service's credentials and no model. |
+| You | Your own peer. It holds your keys, keeps each service's rules, holds every call that needs your approval until you give it, and runs the concierge: the loop that turns what you ask into requests to a model and calls to services. It holds no service's credentials and no model. |
 | A service peer, one per service | Turns one MCP server into signed records, and is the only place that service's token lives. |
 | A model | A service peer like any other: it answers inference requests with proposals. |
 
@@ -141,9 +143,10 @@ nothing else; in a container, drop every other capability.
 A whole install runs end to end this way, in containers: the user's
 peer, a model peer and a service peer, each started from
 its config file on a real WireGuard tunnel. The test does what a user
-does, through the user's peer: signs rules, asks, approves the call by
-signing it, reads the answer, walks the call back to the words, then
-blocks the tool and watches the next call be refused.
+does, through the user's peer: asks with no rules signed and sees
+nothing sent, signs rules, asks, approves the call that waits, reads
+the answer, walks the call back to the words, then blocks the tool and
+watches the next call go nowhere.
 
 ```bash
 tests/install/run.sh
@@ -163,8 +166,8 @@ removed when a test is done; the images it built stay in Docker.
 
 What a user does, they do on a page the user's peer serves, to the
 machine it runs on and to nothing else: ask, take an ask back, set each
-tool of a service to run, ask each time or never and sign that, stop a
-service by deleting its rules, approve or deny one call by signing it,
+tool of a service as allowed, requires approval or never and sign that,
+stop a service by deleting its rules, say yes or no to a call that waits,
 read the answer, and walk any call back to the words that asked for it.
 The page holds no key. Each button is a request to a small JSON
 interface on the same peer. An ask, a set of rules and an approval are

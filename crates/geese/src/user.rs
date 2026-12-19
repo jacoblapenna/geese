@@ -1,12 +1,13 @@
 //! The user's peer: where the user's pen is.
 //!
-//! Everything the user decides is a record this peer signs, in a repo
-//! only it writes:
+//! Everything the user decides is a record this peer signs in its main
+//! repo, which nobody else reads:
 //!
-//! - an [`Ask`], in a repo nobody else reads: the concierge is a loop
-//!   in this same peer, told of each ask as it is signed;
-//! - the [`Rules`] for a service and an [`Approval`] of one call, in the
-//!   repo it keeps for that service and no other.
+//! - an [`Ask`]: the concierge is a loop in this same peer, told of
+//!   each ask as it is signed;
+//! - the [`Rules`] for a service, which the gate reads before it writes
+//!   anything that service will see ([`crate::gate`]);
+//! - an [`Approval`] of one call that waits there.
 //!
 //! Nothing else is the user's word. A dashboard is a face on this type:
 //! it shows what these repos and the ones this peer follows hold, and
@@ -40,8 +41,9 @@ use tokio::sync::Notify;
 use crate::archive::{Archive, ArchiveError, WriteError};
 use crate::clock;
 use crate::custody::{self, Broken, Trace};
+use crate::records::Call;
 use crate::records::{Ask, Invalid, Record, Ref};
-use crate::rules::{Approval, RULES_KEY, Rules};
+use crate::rules::{Approval, Refusal, Rules};
 use crate::watch::{Pace, Watch, WatchError};
 
 /// Why the user's peer could not do what it was asked.
@@ -74,6 +76,9 @@ pub enum UserError {
         /// The service the rules name.
         theirs: String,
     },
+    /// The call named is not one that waits in the user's main repo.
+    #[error("{0} is not a call that waits for an answer")]
+    NotWaiting(String),
     /// A record was signed and could not be filed in the archive. The
     /// user's repo was put back as it was, unless `undone` is false: then
     /// the record stands, signed and with no proof kept.
@@ -102,28 +107,26 @@ fn unfiled(why: &str, undone: bool) -> String {
 
 /// A service, as the user's peer knows it.
 struct Seat {
-    /// The repo the user keeps for it: rules and approvals.
-    control: RepoHandle,
-    /// The service peer's own repo, by DID.
+    /// The service: the DID of the repo it writes.
     service: String,
 }
 
 /// The user's peer. See the [module](self).
 pub struct User {
-    asks: RepoHandle,
+    main: RepoHandle,
     asked: Arc<Notify>,
     archive: Archive,
     seats: BTreeMap<String, Seat>,
     /// Held while a record is signed and filed, and while one is
     /// deleted: the user's repos change one decision at a time.
-    signing: tokio::sync::Mutex<()>,
+    signing: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl std::fmt::Debug for User {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let services: Vec<&String> = self.seats.keys().collect();
         f.debug_struct("User")
-            .field("asks", &self.asks.did())
+            .field("main", &self.main.did())
             .field("services", &services)
             .finish_non_exhaustive()
     }
@@ -139,26 +142,25 @@ async fn remove(desk: &RepoHandle, collection: &str, rkey: &str) -> Result<bool,
 }
 
 impl User {
-    /// The user's peer: `asks` is the repo it keeps for the concierge,
-    /// and `archive` is where the trail is kept.
+    /// The user's peer: `main` is its main repo, where the asks, the
+    /// rules and the approvals are signed, and `archive` is where the
+    /// trail is kept.
     #[must_use]
-    pub fn new(asks: RepoHandle, archive: Archive) -> User {
+    pub fn new(main: RepoHandle, archive: Archive) -> User {
         User {
-            asks,
+            main,
             asked: Arc::new(Notify::new()),
             archive,
             seats: BTreeMap::new(),
-            signing: tokio::sync::Mutex::default(),
+            signing: Arc::default(),
         }
     }
 
-    /// Add a service: `name` is the operator's name for it, `control`
-    /// the repo the user keeps for it, and `service` the DID of the
-    /// service peer's own repo.
+    /// Add a service the user sets rules for: `name` is the operator's
+    /// name for it, and `service` the DID of the repo it writes.
     #[must_use]
-    pub fn with_service(mut self, name: &str, control: RepoHandle, service: &str) -> User {
+    pub fn with_service(mut self, name: &str, service: &str) -> User {
         let seat = Seat {
-            control,
             service: service.to_owned(),
         };
         self.seats.insert(name.to_owned(), seat);
@@ -178,17 +180,26 @@ impl User {
         &self.archive
     }
 
-    /// The repo the user keeps for the concierge: the asks.
+    /// The lock held while a record of the user's is signed or
+    /// deleted. The gate decides under the same one
+    /// ([`crate::gate::Gate::deciding_with`]), so rules or an approval
+    /// never change between its reading them and the write they allow.
     #[must_use]
-    pub(crate) fn asks(&self) -> &RepoHandle {
-        &self.asks
+    pub fn deciding(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.signing.clone()
     }
 
-    /// The repo the user keeps for the service of this name: its rules
-    /// and the approvals of its calls.
+    /// The user's main repo: the asks, the rules and the approvals. It
+    /// is written only through this type and the gate.
     #[must_use]
-    pub(crate) fn control(&self, service: &str) -> Option<&RepoHandle> {
-        self.seats.get(service).map(|seat| &seat.control)
+    pub(crate) fn main(&self) -> &RepoHandle {
+        &self.main
+    }
+
+    /// The DID of the service of this name, if one was added.
+    #[must_use]
+    pub fn service(&self, name: &str) -> Option<&str> {
+        self.seats.get(name).map(|seat| seat.service.as_str())
     }
 
     /// The services added, by the operator's name for each.
@@ -221,7 +232,7 @@ impl User {
         // keeps them once they are replaced or taken back
         match self.archive.write(desk, R::NSID, rkey, value).await {
             Ok(()) => Ok(named),
-            Err(WriteError::Unfiled { why, undone }) => Err(UserError::Unfiled { why, undone }),
+            Err(WriteError::Unfiled { why, undone, .. }) => Err(UserError::Unfiled { why, undone }),
             Err(WriteError::Desk(error)) => Err(error.into()),
             Err(WriteError::Repo(error)) => Err(error.into()),
         }
@@ -238,7 +249,7 @@ impl User {
             text: words.to_owned(),
             created_at: clock::now(),
         };
-        let signed = self.sign(&self.asks, &generate_tid(), &ask).await;
+        let signed = self.sign(&self.main, &generate_tid(), &ask).await;
         self.asked.notify_one();
         signed
     }
@@ -251,19 +262,19 @@ impl User {
     ///
     /// When the repo will not be written.
     pub async fn take_back(&self, ask: &Ref) -> Result<bool, UserError> {
-        if ask.did() != self.asks.did() || ask.collection() != Ask::NSID {
+        if ask.did() != self.main.did() || ask.collection() != Ask::NSID {
             return Ok(false);
         }
         // not while a record is being signed: one that is put back
         // must not undo this
         let _one_at_a_time = self.signing.lock().await;
-        let gone = remove(&self.asks, Ask::NSID, ask.rkey()).await;
+        let gone = remove(&self.main, Ask::NSID, ask.rkey()).await;
         self.asked.notify_one();
         gone
     }
 
-    /// Sign the rules for a service: which tools may run, which need the
-    /// user's signature each time, and who may call.
+    /// Sign the rules for a service: which tools are allowed, which need
+    /// the user's yes each time, and which are never called.
     ///
     /// # Errors
     ///
@@ -278,11 +289,16 @@ impl User {
                 theirs: rules.service.clone(),
             });
         }
-        self.sign(&seat.control, RULES_KEY, rules).await
+        let signed = self
+            .sign(&self.main, Rules::key(&seat.service), rules)
+            .await;
+        self.asked.notify_one();
+        signed
     }
 
-    /// Delete the rules for a service. With no rules, the service peer
-    /// refuses every call. Answers whether there were any.
+    /// Delete the rules for a service. With no rules the gate writes
+    /// nothing more for that service: each call proposed for it is kept
+    /// in the main repo with a refusal. Answers whether there were any.
     ///
     /// # Errors
     ///
@@ -292,7 +308,7 @@ impl User {
         // not while rules are being signed: ones that are put back must
         // not undo this
         let _one_at_a_time = self.signing.lock().await;
-        remove(&seat.control, Rules::NSID, RULES_KEY).await
+        remove(&self.main, Rules::NSID, Rules::key(&seat.service)).await
     }
 
     /// Answer one call that waits on the user: approve it, or deny it.
@@ -300,22 +316,37 @@ impl User {
     ///
     /// # Errors
     ///
-    /// When no service has that name, or the repo or the archive will
-    /// not take the answer.
-    pub async fn approve(
-        &self,
-        service: &str,
-        call: &Ref,
-        approved: bool,
-    ) -> Result<Ref, UserError> {
-        let seat = self.seat(service)?;
+    /// When the call is not one that waits in the main repo now, or the
+    /// repo or the archive will not take the answer.
+    pub async fn approve(&self, call: &Ref, approved: bool) -> Result<Ref, UserError> {
+        // an answer is to a call that waits in the main repo, and to
+        // nothing else: a call in a service's repo is already asked for
+        if call.did() != self.main.did() || call.collection() != Call::NSID {
+            return Err(UserError::NotWaiting(call.uri.clone()));
+        }
+        // and to the exact record that waits there now: one that is
+        // gone, or changed, or already ended in a refusal has nothing
+        // left to answer
+        let waits = {
+            let main = self.main.repo().await;
+            let held = main.list_records(Call::NSID).into_iter();
+            let there = held
+                .into_iter()
+                .any(|(rkey, cid)| rkey == call.rkey() && cid.to_string() == call.cid);
+            let refused = main.list_records(Refusal::NSID).into_iter();
+            there && !refused.into_iter().any(|(rkey, _)| rkey == call.key())
+        };
+        if !waits {
+            return Err(UserError::NotWaiting(call.uri.clone()));
+        }
         let approval = Approval {
             call: call.clone(),
             approved,
             created_at: clock::now(),
         };
-        self.sign(&seat.control, &Approval::key(call), &approval)
-            .await
+        let signed = self.sign(&self.main, &Approval::key(call), &approval).await;
+        self.asked.notify_one();
+        signed
     }
 
     /// Follow another peer's repo, keeping a proof of every record read

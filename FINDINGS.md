@@ -95,31 +95,31 @@ What the walk does not prove, said plainly:
 
 ### The answer starts at no, and a yes is a signed record
 
-**Built**, as the records and the decision (`geese::rules::decide`). The
-service peer that runs it comes next.
+**Built** (`geese::rules`, `geese::gate`).
 
-What a service may do is a record the user signs: which tools run
-unasked, which need an approval each time, which never run, whose calls
-count, and how long the service may keep acting after the user was last
-seen. With no such record a service peer runs nothing. A tool the record
-does not name is never allowed: it is asked about or blocked, so a tool
-a server adds next month cannot run until the user has seen it.
+What a service may be asked to do is a record the user signs, one for
+each service, in a repo nobody but the user's peer reads: which tools
+are allowed, which need a yes each time, which are never called, and
+what holds for a tool the record does not name. With no such record
+nothing is written to that service. Allowing every tool is possible,
+and is the user's to say in so many words; it is never what an absent
+or unreadable record means.
 
-An approval is a record too, signed by the user's key, naming one call
-by address and hash. It cannot be replayed for another call, or stretched
+A yes is a record too, signed by the user's key, naming one call by
+address and hash. It cannot be replayed for another call, or stretched
 to cover that call with other arguments, because then the hash is
 another.
 
-Compare the usual agent: approval is a click in the agent's own window,
-enforced by the agent, the thing being supervised. Here the service's
-side checks the user's signature before it acts, and the model and the
-assistant between them hold no key that can make one. What an MCP server
-says about its own tools ("read-only") plays no part in the decision.
+Compare the usual agent: approval is a click in the agent's own
+window, and the model that wanted the call is in the same process as
+the thing that enforces the click. Here the model is another peer with
+no pen in the user's repos. All it can do is write a proposal. What an
+MCP server says about its own tools ("read-only") plays no part.
 
-Stopping a service is deleting a record, and so is letting it go stale:
-the user sets how long each service may act without them, and a user who
-stops showing up stops the service. No token has to be revoked anywhere
-for the assistant to lose its reach.
+Stopping a service is deleting a record: from then on nothing more is
+written for it. A call already written has been asked for, and the
+service may still run it. No token has to be revoked anywhere for the
+assistant to lose its reach.
 
 ### A reader of one desk cannot read the next
 
@@ -192,29 +192,50 @@ Almost none of this is Geese's own code. FastATP's `RepoMirror` does the
 verifying, the ordering and the refusing; Geese supplies the loop around
 it (about 150 lines).
 
-### One word in the user's repo stops a service
+### A service is told only what the user let through
 
-**Built** (`geese::service`, tested against a real MCP server process).
+**Built** (`geese::gate`, `geese::service`; tested with a real MCP
+server process behind the service peer).
 
-A service peer holds no switch anyone can flip and takes no command. It
-reads two repos of the user's peer, the rules for it and the calls to
-it, and before each call it asks one question of the rules as they
-stand at that moment. So the user stops a service by editing a record
-in their own repo: change `allow` to `block`, remove the calls repo from
-the callers, or delete the rules. The next call ends in a signed
-refusal that says which of those it was. There is no session to
-revoke, no token to rotate and nothing to restart, and the service
-peer's own status record names the exact state of the user's repo it
-is deciding from, so the user can see that the edit arrived.
+Each service reads one repo the user's peer keeps for it, and acts on
+what lands there. One piece of code writes in those repos, the gate;
+the rest of the program only reads them. Before every
+write it reads the user's rules for that service as they stand at that
+moment.
 
-The same holds in the other direction. Once the service peer has read
-that the concierge deleted a call, that call is never run, whatever
-approval arrives for it: an approval of a record that is gone approves
-nothing.
+So a call that needs approval is not sent and then held back by the
+service. It is a record in the user's own repo, and the service does
+not know it was ever proposed. On a yes the gate reads the rules again
+and writes the same record, under the same key, where the service
+reads. On a no, or with the rules deleted in the meantime, it writes a
+refusal beside the call and the repo the service reads does not change
+by one commit. A test checks exactly that: the rev of that repo before
+and after.
 
-With an agent that holds a token for each MCP server, stopping one
-service means finding where that agent keeps its configuration and
-hoping it reads it again.
+This is where a peer design beats an agent holding a token for every
+MCP server. There, "the agent did not call the tool" is the agent's
+word. Here it is the absence of a signed record in a repo with a
+history, and the proposal, the refusal and the user's answer are
+signed records beside it.
+
+It is also the design that survives a service running a peer of its
+own. Such a service would follow the one repo kept for it and do
+whatever its developers chose with what it read there; nobody could
+ask it to enforce the user's rules. The rules have to hold on the
+user's side of the wire, and now they do. The container Geese puts in
+front of an MCP server is dumb for the same reason: it lists tools and
+runs what lands.
+
+**What was given up.** Until this change the service peer read the
+rules and the approval itself and refused what they did not cover, so
+a fault in the user's peer could not make a service run something
+unapproved. Now one program, the user's peer, both proposes to write a
+call and decides whether it may. What still stands between a model and
+a service: the model is another peer and can only propose, the gate is
+one small module that every write goes through, and each decision is a
+record. The rules that went stale when the user stopped showing up
+went with the old design too: they measured how long a remote peer
+might act alone, and nothing remote decides now.
 
 ### A call has one answer, because of where the answer is kept
 
@@ -222,9 +243,10 @@ hoping it reads it again.
 
 A result is kept in the service peer's repo under a key made from the
 call it answers: a hash of the call's address and of the call's own
-bytes. The user's approval of that call is kept under the same key in
-the user's repo. So "has this call been answered" and "did the user
-approve this call" are each one lookup. The service peer looks under
+bytes. The user's answer to a call that waits is kept the same way,
+under a key made from that call, in the user's main repo. So "has this
+call been answered" and "did the user say yes to this call" are each
+one lookup. The service peer looks under
 that key before it does anything with a call, and a call with a result
 or a refusal there is left alone.
 
@@ -238,21 +260,17 @@ and hashes.
 The one place it cannot reach is inside the MCP server, and workaround
 16 is about that.
 
-### The user's rules outlive a restart, on a disk that cannot change them
+### A frozen repo keeps a copy on a disk that cannot change it
 
-**Built** (`Watch::start_frozen`).
+**Built** (`Watch::start_frozen`). No peer in the cast uses it since
+the rules stopped leaving the user's peer.
 
-A service peer keeps the user's rules on its own disk as a frozen
-repo: FastATP's own notion of a repo this host has no pen for. It takes
-only states that verify under the user's key and are newer than the one
-held. So a service peer that restarts while the user's peer is
-unreachable still has rules to decide from, and how long it may go on
-deciding from them is the user's setting in those same rules. Nothing
-on the service peer's disk can extend that: the time it measures from
-is inside the user's signed commit.
-
-Keeping that copy took about forty lines. Keeping it current is
-workaround 15.
+A watch can keep what it follows on disk as a frozen repo: FastATP's
+own notion of a repo this host has no pen for. It takes only states
+that verify under the owner's key and are newer than the one held. A
+service peer used it to keep the user's rules across a restart, when
+the service peer was what decided. Keeping that copy took about forty
+lines. Keeping it current is workaround 15.
 
 ### A model that was talked into something can only write a record
 
@@ -263,7 +281,8 @@ reach one. It reads requests from one repo and writes proposals to its
 own. Whatever a web page or an email in a tool result persuades it of,
 the most it can do is propose a call, and a proposal runs nothing: the
 concierge turns it into a call only if it names a tool that was on
-offer, and the service peer runs that only under the user's rules.
+offer, and the gate writes that call for the service only under the
+user's rules.
 
 What the model is shown is not a transcript a client assembled and
 sent. The model peer builds it from records: each request after the
@@ -294,15 +313,14 @@ with one request and one call fewer to write, not one more. Nothing
 was designed for that. It is what is left when the loop's only memory
 is signed records other peers already hold copies of.
 
-It cannot decide a call runs. It writes a call record, and the service
-peer decides from the user's rules. It checks every call a proposal
+It cannot decide a call is sent. It hands each call to the gate, which
+decides from the user's rules. It checks every call a proposal
 asks for before it writes any, so a proposal that names one tool the
 model was not shown makes no call at all. And when the user deletes an
 ask, or the work is stopped for any other reason, the concierge
-deletes the calls of that ask nobody has answered. Once the service
-peer has read the deletion, an approval approves a record that is no
-longer there, and the service peer runs nothing. An approval that
-gets there first is an approval of a call that was still asked for.
+deletes the calls of that ask nobody has answered, the ones that wait
+for the user included. A yes that comes after approves a record that
+is no longer there, and nothing is written for it.
 
 For each ask it writes one record in a repo the dashboard reads: working
 and on what, done with the address of the proposal that is the answer,
@@ -506,8 +524,7 @@ request and closed after it are still to come.
 - **What.** Reading is granted per repo, never per record. So each set of
   readers has its own repo, which Geese calls a desk: the asks
   and the report the user's peer keeps for itself, one for each model's
-  requests, one where it writes each service's calls, one where the
-  user keeps each service's rules. A desk has its own key, minted when it is opened, and its
+  requests, and one where the gate writes each service's calls. A desk has its own key, minted when it is opened, and its
   readers are capability records inside it.
 - **Whose limit.** FastATP's, and by its own account: different
   listeners means different repos.
@@ -600,7 +617,9 @@ check holds every copy to its original.
 
 ### 9. A list of DIDs wrapped in objects
 
-**Built** (`Caller` in `geese::rules`).
+**Found** while the rules named the repos whose calls a service might
+honour (`Caller` in `geese::rules`). That list went when the rules
+stopped leaving the user's peer, and the limit is still FastATP's.
 
 - **What.** The rules name the repos whose calls a service may honour.
   That is a list of DIDs, and it is written as a list of one-field
@@ -642,11 +661,10 @@ that fails the day FastATP closes it.
   had a stream open on the first desk, it goes on receiving that desk's
   new records until the stream breaks for some other reason. A reader
   evicted from its only desk on a host loses the tunnel and the stream
-  with it. In the cast Geese ships, a service reads two desks on the
-  user's peer, its rules and its calls. Removing a service takes it off
-  both, and that cuts it off. The case that leaks is a service taken
-  off one of the two and left on the other: it keeps the tunnel, and a
-  stream it had open on the first runs on.
+  with it. In the cast Geese ships, a service reads one desk on the
+  user's peer, so removing a service always cuts it off. The case that
+  leaks is a peer admitted to two desks on one host and taken off one.
+  No peer in the cast is in that place.
 - **What Geese does.** Nothing clever. The way to cut the stream from
   the application is to stop hosting the desk and host it again, which
   drops every reader and leaves two live handles on one repo. That is a
@@ -765,7 +783,9 @@ that fails the day FastATP closes it.
 
 ### 15. A copy on disk is saved by fetching the whole repo again
 
-**Built** (`Watch::start_frozen`). FastATP todo 0179.
+**Built** (`Watch::start_frozen`). FastATP todo 0179. No peer in the
+cast keeps a frozen copy since the rules stopped leaving the user's
+peer; the finding stands for any watch that does.
 
 - **What.** A service peer follows the user's rules in two ways at
   once. A mirror follows the stream, so an edit is seen at once, and
@@ -922,7 +942,7 @@ that fails the day FastATP closes it.
   has to have its pin deleted by hand on every peer that met it. And
   because each desk is a repo with a key of its own (workaround 5), a
   card lists a DID for every desk, and adding a service means the
-  user's peer opens two desks, writes a new card and is started
+  user's peer opens a desk, writes a new card and is started
   again.
 - **What it says.** Signing a card with its peer's key would not help:
   a stranger signs a card for a key of its own just as well, and a peer

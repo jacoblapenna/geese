@@ -84,15 +84,17 @@ async fn ask_approve_read_and_walk_back_through_the_interface() {
     let (status, signed) =
         asked(Method::PUT, &format!("{service}/rules"), Some(rules("ask"))).await;
     assert_eq!(status, StatusCode::OK, "{signed}");
-    assert!(
-        signed["rules"]["uri"]
-            .as_str()
-            .unwrap()
-            .ends_with("/here.geese.rules/self")
+    // the rules are a record in the user's main repo, under the
+    // service's own DID
+    let kept_at = format!(
+        "at://{}/here.geese.rules/{}",
+        cast.main.did(),
+        cast.seats[0].desk.did()
     );
-    let after = state(&base, "the rules to arrive", |state| {
+    assert_eq!(signed["rules"]["uri"], kept_at);
+    let after = state(&base, "the rules to show", |state| {
         let service = state["services"][0].clone();
-        (service["rulesArrived"] == true).then_some(service)
+        (!service["rules"].is_null() && !service["tools"].as_array()?.is_empty()).then_some(service)
     })
     .await;
     assert_eq!(after["rules"]["otherwise"], "block");
@@ -103,7 +105,6 @@ async fn ask_approve_read_and_walk_back_through_the_interface() {
         .find(|tool| tool["name"] == "echo");
     assert_eq!(echo.unwrap()["mode"], "ask");
     assert_eq!(echo.unwrap()["description"], "Say back the text given.");
-    assert_eq!(after["caller"], cast.seats[0].work.did());
 
     let ask = post(&format!("{base}/api/asks"), json!({ "words": WORDS })).await;
     let waiting = state(&base, "a call that waits on the user", |state| {
@@ -150,7 +151,7 @@ async fn ask_approve_read_and_walk_back_through_the_interface() {
         .map(|step| step["step"].as_str().unwrap())
         .collect();
     assert_eq!(steps, ["ask", "request", "proposal", "tool", "call"]);
-    assert_eq!(trace["steps"][0]["signedBy"], cast.asks.did());
+    assert_eq!(trace["steps"][0]["signedBy"], cast.main.did());
     assert_eq!(
         trace["steps"][4]["says"]["arguments"],
         json!({ "text": "honk" })
@@ -241,14 +242,13 @@ async fn deny_take_back_and_drop_the_rules() {
     let again = asked(Method::DELETE, &format!("{base}/api/asks/{key}"), None).await;
     assert_eq!(again.0, StatusCode::NOT_FOUND);
     wait_for("the call to go", async || {
-        cast.calls(0).await.len().eq(&1).then_some(())
+        cast.kept().await.len().eq(&1).then_some(())
     })
     .await;
     let left = get(&format!("{base}/api/state")).await;
     assert_eq!(left["asks"].as_array().unwrap().len(), 1);
-    // once the user's peer has read that the call is gone it signs no
-    // approval of it, and one signed anyway runs nothing once the
-    // service has read the same
+    // once the call is gone the user's peer signs no approval of it,
+    // and one signed anyway lets nothing through
     let late = json!({ "call": second_call["call"], "approved": true });
     wait_for("the approval to be refused", async || {
         let (status, _) = asked(
@@ -260,16 +260,17 @@ async fn deny_take_back_and_drop_the_rules() {
         (status == StatusCode::NOT_FOUND).then_some(())
     })
     .await;
-    cast.calls_read(0).await;
     let gone = Ref {
         uri: second_call["call"]["uri"].as_str().unwrap().to_owned(),
         cid: second_call["call"]["cid"].as_str().unwrap().to_owned(),
     };
-    cast.approve(0, &gone).await;
+    assert!(cast.me.approve(&gone, true).await.is_err());
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let desk = cast.seats[0].desk.repo().await;
     assert!(desk.list_records("here.geese.result").is_empty());
     drop(desk);
+    // nothing was ever written where the service reads
+    assert!(cast.calls(0).await.is_empty());
 
     // with the rules gone, every tool is blocked
     let dropped = asked(Method::DELETE, &format!("{service}/rules"), None).await;
@@ -312,13 +313,6 @@ async fn what_is_asked_wrongly_is_refused_and_says_why() {
     assert_eq!(status, 400);
     let (status, why) = refused(Method::PUT, rules_at, rules("always")).await;
     assert_eq!(status, 400, "{why}");
-    let stale = json!({ "tools": [], "freshForSeconds": "soon" });
-    let (status, why) = refused(Method::PUT, rules_at, stale).await;
-    assert_eq!((status, why.contains("freshForSeconds")), (400, true));
-    // a tool the rules do not name is never allowed by default
-    let open = json!({ "tools": [], "otherwise": "allow" });
-    let (status, why) = refused(Method::PUT, rules_at, open).await;
-    assert_eq!(status, 400, "{why}");
     let unclear = json!({ "tools": [], "otherwise": true });
     let (status, why) = refused(Method::PUT, rules_at, unclear).await;
     assert_eq!((status, why.contains("`otherwise`")), (400, true));
@@ -326,17 +320,22 @@ async fn what_is_asked_wrongly_is_refused_and_says_why() {
     let (status, signed) = asked(
         Method::PUT,
         &format!("{base}{rules_at}"),
-        Some(json!({ "tools": [], "freshForSeconds": 60 })),
+        Some(json!({ "tools": [] })),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{signed}");
     let now = get(&format!("{base}/api/state")).await;
     assert_eq!(now["services"][0]["rules"]["otherwise"], "ask");
-    assert_eq!(now["services"][0]["rules"]["freshForSeconds"], 60);
+    // and every tool allowed is the user's to say, in so many words
+    let open = json!({ "tools": [], "otherwise": "allow" });
+    let (status, signed) = asked(Method::PUT, &format!("{base}{rules_at}"), Some(open)).await;
+    assert_eq!(status, StatusCode::OK, "{signed}");
+    let now = get(&format!("{base}/api/state")).await;
+    assert_eq!(now["services"][0]["rules"]["otherwise"], "allow");
 
-    // an approval is of a call the user's peer has read, and no other
+    // an answer is to a call that waits in the main repo, and no other
     let approvals = "/api/services/standin/approvals";
-    let made_up = json!({ "uri": format!("at://{}/here.geese.call/x", cast.asks.did()),
+    let made_up = json!({ "uri": format!("at://{}/here.geese.call/x", cast.main.did()),
         "cid": "bafyreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku" });
     let (status, why) = refused(
         Method::POST,
@@ -356,7 +355,7 @@ async fn what_is_asked_wrongly_is_refused_and_says_why() {
     )
     .await;
     assert_eq!(status, 404);
-    let control = cast.seats[0].control.repo().await;
+    let control = cast.main.repo().await;
     assert!(control.list_records("here.geese.approval").is_empty());
     drop(control);
 
@@ -461,7 +460,7 @@ async fn only_this_machines_own_page_is_answered() {
         404
     );
     assert!(
-        cast.asks
+        cast.main
             .repo()
             .await
             .list_records("here.geese.ask")
@@ -478,7 +477,7 @@ async fn the_dashboard_is_served_to_this_machine_and_nowhere_else() {
     let cast = Cast::new(&["standin"]).await;
     let views = |cast: &Cast, names: &[&str]| cast.views(names);
     let dashboard = Dashboard::new(cast.me.clone(), views(&cast, &["standin"])).unwrap();
-    assert!(format!("{dashboard:?}").contains(cast.asks.did()));
+    assert!(format!("{dashboard:?}").contains(cast.main.did()));
 
     for elsewhere in ["0.0.0.0:0", "192.0.2.1:0", "[::]:0", "[2001:db8::1]:0"] {
         let at = elsewhere.parse().unwrap();

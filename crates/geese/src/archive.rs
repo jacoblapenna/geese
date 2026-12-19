@@ -86,13 +86,41 @@ pub enum WriteError {
     #[error(transparent)]
     Repo(#[from] RepoError),
     /// The record was written and the proof of it could not be filed.
-    #[error("{why}")]
+    #[error(
+        "{record} could not be filed in the trail ({why}), and {}",
+        if *undone { "it was taken back" } else { "it could not be taken back: it still stands" }
+    )]
     Unfiled {
+        /// The record's address.
+        record: String,
         /// What went wrong.
         why: String,
         /// Whether the repo was put back as it was.
         undone: bool,
     },
+}
+
+/// Write a record in a repo of this peer's own, and file the proof of
+/// it when there is an archive to file it in ([`Archive::write`]).
+///
+/// # Errors
+///
+/// [`WriteError`]: the repo would not take the record, or the proof was
+/// not filed.
+pub(crate) async fn write_filed(
+    archive: Option<&Archive>,
+    desk: &RepoHandle,
+    nsid: &str,
+    rkey: &str,
+    record: Value,
+) -> Result<(), WriteError> {
+    match archive {
+        Some(archive) => archive.write(desk, nsid, rkey, record).await,
+        None => {
+            desk.put_record(nsid, rkey, record).await?;
+            Ok(())
+        }
+    }
 }
 
 struct Inner {
@@ -210,6 +238,7 @@ impl Archive {
             None => desk.delete_record(nsid, rkey).await.map(|_| ()),
         };
         Err(WriteError::Unfiled {
+            record: format!("at://{}/{nsid}/{rkey}", desk.did()),
             why,
             undone: undone.is_ok(),
         })

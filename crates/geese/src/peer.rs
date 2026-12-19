@@ -16,17 +16,18 @@
 //!
 //! There is no concierge peer. The concierge is a loop inside the
 //! user's peer: it reads what the user asked where it is kept, asks the
-//! model, and writes the calls. A model peer and a service peer read
+//! model, and hands each call to the gate ([`crate::gate`]), which
+//! writes it for the service only if the user's rules let it through.
+//! A model peer and a service peer read
 //! from the user's peer and from nobody else.
 //!
 //! Who reads which desk is fixed here and is the same in every install:
 //!
 //! | Peer    | Desk              | Holds                         | Read by      |
 //! |---------|-------------------|-------------------------------|--------------|
-//! | user    | `asks`            | what the user asks            | nobody else  |
+//! | user    | `main`            | asks, rules, approvals, waiting and refused calls | nobody else |
 //! | user    | `report`          | how each ask stands           | nobody else  |
 //! | user    | `requests-<name>` | requests to that model        | that model   |
-//! | user    | `rules-<name>`    | a service's rules, approvals  | that service |
 //! | user    | `calls-<name>`    | calls to that service         | that service |
 //! | model   | `proposals`       | what the model proposed       | user         |
 //! | service | `service`         | its tools, answers and status | user         |
@@ -67,8 +68,10 @@ use crate::tunnel::{self, TunnelError};
 use crate::user::{User, UserError};
 use crate::watch::{Pace, Watch, WatchError};
 
-/// The desk the user's peer keeps what the user asks in.
-pub const ASKS: &str = "asks";
+/// The desk that is the user's main repo: what the user asks, the
+/// rules for each service, the approvals, and the calls that wait or
+/// were not let through. Nobody else reads it.
+pub const MAIN: &str = "main";
 /// The desk the user's peer says how each ask stands in.
 pub const REPORT: &str = "report";
 
@@ -76,12 +79,6 @@ pub const REPORT: &str = "report";
 #[must_use]
 pub fn requests_desk(name: &str) -> String {
     format!("requests-{name}")
-}
-
-/// The desk the user's peer keeps the rules for the service `name` in.
-#[must_use]
-pub fn rules_desk(name: &str) -> String {
-    format!("rules-{name}")
 }
 
 /// The desk the user's peer keeps its calls to the service `name` in.
@@ -98,10 +95,6 @@ pub const SERVICE: &str = "service";
 /// The folder, in a peer's state folder, where its watches keep their
 /// places.
 const PLACES: &str = "places";
-/// The folder, in a service peer's state folder, that holds its copy of
-/// the user's rules.
-const CONTROL: &str = "control";
-
 /// Something told to the operator as a peer runs: one line.
 pub type Say = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -245,7 +238,7 @@ struct LoggedIn {
 }
 
 impl LoggedIn {
-    async fn run(self, mut calls: Watch, mut control: Watch) -> Result<Infallible, PeerError> {
+    async fn run(self, mut calls: Watch) -> Result<Infallible, PeerError> {
         let mut changes = self.secrets.changes();
         loop {
             // seen now, so a change while the server starts is not missed
@@ -259,8 +252,7 @@ impl LoggedIn {
                 program.environment.extend(self.secrets.kept()?);
                 match Stdio::start(&program).await {
                     Ok(server) => {
-                        let service =
-                            Service::new(self.desk.clone(), server, calls, control, &self.state);
+                        let service = Service::new(self.desk.clone(), server, calls, &self.state);
                         let mut service = service.with_login(&self.page);
                         tokio::select! {
                             stopped = service.run_here() => return Err(stopped.into()),
@@ -268,7 +260,7 @@ impl LoggedIn {
                         }
                         // the server goes with the service, and the
                         // next turn starts one with what is kept now
-                        (calls, control) = service.into_watches();
+                        calls = service.into_watch();
                         continue;
                     }
                     // a server that will not start with what was typed
@@ -341,17 +333,15 @@ impl Peer {
     /// When a desk cannot be opened or the card cannot be written.
     pub async fn open(config: Config, host: Arc<Host>) -> Result<Peer, PeerError> {
         let desks: Vec<String> = match &config.role {
-            // the user's peer is the concierge too: it keeps the asks
-            // and how each stands for itself alone, a repo of requests
-            // for the model, and for each service one repo of rules
-            // and one of calls
+            // the user's peer is the concierge too: it keeps a main
+            // repo and how each ask stands for itself alone, a repo of
+            // requests for the model, and for each service one repo of
+            // calls, which only the gate writes
             Role::User {
                 model, services, ..
             } => {
-                let mut desks = vec![ASKS.to_owned(), REPORT.to_owned(), requests_desk(model)];
-                for service in services {
-                    desks.extend([rules_desk(service), calls_desk(service)]);
-                }
+                let mut desks = vec![MAIN.to_owned(), REPORT.to_owned(), requests_desk(model)];
+                desks.extend(services.iter().map(|service| calls_desk(service)));
                 desks
             }
             Role::Model { .. } => vec![PROPOSALS.to_owned()],
@@ -423,20 +413,20 @@ impl Peer {
                 starting_within,
             } => {
                 let model = self.meet(model, "model", &[PROPOSALS], tempo, &say).await?;
-                // read by this peer alone: what the user asked, and
-                // how the work on each ask stands
-                let asks = self.desk(ASKS, &[]).await?;
+                // read by this peer alone: the main repo, where the
+                // user asks and says what each service may do, and how
+                // the work on each ask stands
+                let main = self.desk(MAIN, &[]).await?;
                 let report = self.desk(REPORT, &[]).await?;
                 let named = requests_desk(&model.name);
                 let requests = self.desk(&named, &[&model]).await?;
                 let archive = Archive::open(archive)?;
-                let mut user = User::new(asks.clone(), archive.clone());
+                let mut user = User::new(main.clone(), archive.clone());
                 let mut seats = Vec::new();
                 for name in services {
                     let service = self.meet(name, "service", &[SERVICE], tempo, &say).await?;
-                    let control = self.desk(&rules_desk(name), &[&service]).await?;
                     let calls = self.desk(&calls_desk(name), &[&service]).await?;
-                    user = user.with_service(name, control, desk_of(&service, SERVICE));
+                    user = user.with_service(name, desk_of(&service, SERVICE));
                     seats.push((service, calls));
                 }
                 let asked = user.asked();
@@ -445,9 +435,14 @@ impl Peer {
                 // files what it writes in the same archive
                 let own = |desk: &RepoHandle| Shelf::Own(desk.clone(), asked.clone());
                 let proposals = self.watch(ground, &model, PROPOSALS, tempo)?;
-                let mut concierge =
-                    Concierge::new(own(&asks), report.clone(), requests.clone(), proposals);
-                concierge = concierge.filing(archive);
+                let mut concierge = Concierge::new(
+                    main,
+                    asked.clone(),
+                    report.clone(),
+                    requests.clone(),
+                    proposals,
+                );
+                concierge = concierge.filing(archive).deciding_with(user.deciding());
                 let follow = |card: &Card, desk: &str| -> Result<Watch, PeerError> {
                     let did = desk_of(card, desk);
                     Ok(user.follow(did, ground.source(card, did)?, tempo.pace)?)
@@ -500,22 +495,17 @@ impl Peer {
                 server,
                 login,
             } => {
-                let (rules, reads) = (rules_desk(me), calls_desk(me));
-                let wanted = [rules.as_str(), reads.as_str()];
-                let user = self.meet(user, "user", &wanted, tempo, &say).await?;
+                // the one repo this peer reads: the calls the user's
+                // peer wrote for it
+                let reads = calls_desk(me);
+                let user = self.meet(user, "user", &[&reads], tempo, &say).await?;
                 let desk = self.desk(SERVICE, &[&user]).await?;
                 let calls = self.watch(ground, &user, &reads, tempo)?;
-                // the user's rules are kept whole on this peer's disk,
-                // so they still hold when the user cannot be reached
-                let did = desk_of(&user, &rules);
-                let folder = self.config.state.join(CONTROL);
-                let source = ground.source(&user, did)?;
-                let control = Watch::start_frozen(did, source, &folder, tempo.pace)?;
                 let state = self.config.state.clone();
                 match login {
                     None => {
                         let server = Stdio::start(&program(server)).await?;
-                        let service = Service::new(desk, server, calls, control, &state);
+                        let service = Service::new(desk, server, calls, &state);
                         tokio::spawn(async move { PeerError::from(service.run().await) })
                     }
                     Some(login) => {
@@ -532,7 +522,7 @@ impl Peer {
                         };
                         login_page = Some(serving);
                         tokio::spawn(async move {
-                            match work.run(calls, control).await {
+                            match work.run(calls).await {
                                 Ok(never) => match never {},
                                 Err(stopped) => stopped,
                             }
