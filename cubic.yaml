@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://cubic.dev/schema/cubic-repository-config.schema.json
+
+# What cubic reviews in this repository. It is read from the default
+# branch only. Anything not set here is as the dashboard has it.
+version: 1
+
+reviews:
+  ignore:
+    # Reviewed: the source and its tests. Not reviewed: prose, files a
+    # tool writes, and artwork. A pattern that starts with * is quoted,
+    # or YAML reads it as an alias.
+    files:
+      # prose, at the root and in any folder
+      - '*.md'
+      - '**/*.md'
+      # lockfiles
+      - Cargo.lock
+      - page/package-lock.json
+      # the dashboard's page as built from page/, which is reviewed
+      # there; CI fails if these differ from a fresh build
+      - crates/geese/page/**
+      # artwork
+      - brand/**
