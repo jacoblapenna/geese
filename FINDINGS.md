@@ -309,6 +309,37 @@ or stopped and why. A dashboard needs nothing else to show progress,
 and nothing in it is the concierge's word alone: the answer it points
 to is the model peer's signed record.
 
+### The trail is on the user's disk, and nobody has to be believed
+
+**Built** (`geese::archive`, `geese::user`; a call traced with every
+other peer stopped, and after the concierge deleted it).
+
+The user's peer follows every other peer and files a proof of each
+record before its own copy shows it, and a proof of each of its own
+records as it signs them. A proof is the record, its path through the
+repo's tree and the commit the owner signed. A peer's name is its key,
+so checking a proof needs nothing but the file.
+
+So the question "why did this call happen" is answered from one folder.
+Every other peer can be switched off. The concierge can have deleted
+the call and the user can have taken the ask back: both are still
+there, under the hash they had. What each step says does not rest on
+the user's peer being honest either. Hand the folder to someone else
+and they can check each step against the key of the peer that signed
+it: the user's peer cannot forge a step or change one. What it can do
+is leave one out, so the folder shows what happened and not that
+nothing else did. Reading the archive checks every file again, and a
+file that was swapped for another sound proof is refused by name.
+
+A record of the user's own is signed and filed together or not at
+all. If the archive will not take the proof, the repo is put back as
+it was and the user is told. For the moment between, the record was
+live.
+
+An agent that calls MCP servers keeps a log. A log is the logger's
+account of what happened. This is each party's own signature on its
+own part.
+
 ## Workarounds
 
 ### 1. Logging in to a service
@@ -372,18 +403,36 @@ was not to move the secret at all.
 
 ### 4. The audit trail is kept beside the repos, not in them
 
-**Designed.**
+**Built** (`geese::archive`, `geese::user`).
 
-- **What.** The user's peer keeps a signed proof of every record it
-  follows, in a store of its own.
+- **What.** The user's peer keeps a proof of every record it reads, in
+  a folder of its own: one file a record, filed under the record's
+  address and hash.
 - **Whose limit.** atproto's, kept by FastATP: a repo is its present
   state. A record that is overwritten or deleted is gone from it.
 - **Cost.** A second store, and a trail only as complete as what the
-  user's peer saw.
+  user's peer read. A record written and deleted while it was not
+  following was never seen.
+- **A second cost, inside FastATP.** A proof is cut by a `Repo`
+  (`Repo::prove`), which needs no signing key, only the blocks. A
+  follower holds a `RepoMirror`, which has verified everything a proof
+  needs and cannot cut one. So the archive stands in
+  front of the mirror, decodes each frame itself, keeps a commit's own
+  blocks as the proof of what that commit wrote, builds a throwaway
+  copy of a fetched repo only to ask it for proofs, and then verifies
+  each proof again because none of that went through the mirror. A
+  commit that writes many records is kept whole once for each of them,
+  because cutting one record's path out of it takes tree code FastATP
+  does not export. It works and the files are small for the commits
+  Geese's peers make, which write one record each, but the follower
+  checks everything twice and reaches around the type that had the
+  answer. Written up as FastATP todo 0180.
 - **What it says.** The pitch is chain of custody, and a repo alone does
   not keep one over time. FastATP gives the proof, and the application
-  does the keeping. Whether that is the right split is one of the things
-  Geese is here to find out.
+  does the keeping. Having built it, the split looks right: what to
+  keep and for how long is the user's choice, and a proof is all the
+  keeper needs. What is missing is a way for a follower to be handed
+  the proof of what it just verified.
 
 ### 5. A repo for every audience
 
