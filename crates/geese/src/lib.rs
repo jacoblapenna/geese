@@ -17,6 +17,7 @@ pub mod mcp;
 pub mod records;
 pub mod rules;
 pub mod serve;
+pub mod service;
 pub mod tunnel;
 pub mod watch;
 

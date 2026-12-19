@@ -30,7 +30,6 @@
 
 use std::collections::HashSet;
 
-use fastatp::cid::Cid;
 use fastatp::lexicon::{Lexicon, LexiconObject};
 
 use crate::records::{Call, Record, Ref};
@@ -173,8 +172,7 @@ impl Approval {
     /// same bytes in two places are two calls, and get two answers.
     #[must_use]
     pub fn key(call: &Ref) -> String {
-        let named = format!("{}\n{}", call.uri, call.cid);
-        Cid::from_raw(named.as_bytes()).to_string()
+        call.key()
     }
 }
 
@@ -191,7 +189,8 @@ impl Record for Approval {
     }
 }
 
-/// Why a service peer would not run a call.
+/// Why a service peer did not run a call, or has no answer to give for
+/// one it ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reason {
     /// The service peer holds no rules for itself.
@@ -208,11 +207,16 @@ pub enum Reason {
     Denied,
     /// The user's last commit is older than the rules allow.
     Stale,
+    /// The call was allowed and the service gave no answer that can be
+    /// kept: it refused, it stopped, or what it said is not a result.
+    Failed,
+    /// The service peer stopped while the call was with the service.
+    Interrupted,
 }
 
 impl Reason {
     /// Every reason there is.
-    pub const ALL: [Reason; 7] = [
+    pub const ALL: [Reason; 9] = [
         Reason::NoRules,
         Reason::OtherService,
         Reason::Caller,
@@ -220,6 +224,8 @@ impl Reason {
         Reason::Blocked,
         Reason::Denied,
         Reason::Stale,
+        Reason::Failed,
+        Reason::Interrupted,
     ];
 
     /// The reason as a refusal record says it.
@@ -233,6 +239,8 @@ impl Reason {
             Reason::Blocked => "blocked",
             Reason::Denied => "denied",
             Reason::Stale => "stale",
+            Reason::Failed => "failed",
+            Reason::Interrupted => "interrupted",
         }
     }
 
@@ -249,17 +257,31 @@ impl Reason {
             Reason::Blocked => "the rules block this tool",
             Reason::Denied => "the user said no to this call",
             Reason::Stale => "the user has not been seen for longer than the rules allow",
+            Reason::Failed => {
+                "the call was allowed, and the service gave no answer that can be kept. It may \
+                 have run"
+            }
+            Reason::Interrupted => {
+                "this service peer stopped while the call was with the service, so it is not \
+                 known whether it ran. It is not run again"
+            }
         }
     }
 }
 
-/// A service peer, in its own repo: a call it would not run, and why.
+/// A service peer, in its own repo: a call it has no result for, and why.
 ///
-/// Every call ends in a record. One that ran ends in a result, and one
-/// that did not ends here, so the assistant is never left waiting on a
-/// call nobody will answer.
+/// Every call ends in a record. One the service answered ends in a
+/// result, and any other ends here, so the assistant is never left
+/// waiting on a call nobody will answer. Most refusals are of a call that
+/// never reached the service. Two are not: `failed` and `interrupted` say
+/// the call was allowed and may have run, and are written so that it is
+/// never run a second time.
+///
+/// Like a result, it is kept under the key of the call it answers
+/// ([`Ref::key`]).
 #[derive(Lexicon, Debug, Clone, PartialEq, Eq)]
-#[lexicon(nsid = "here.geese.refusal")]
+#[lexicon(nsid = "here.geese.refusal", key = "any")]
 pub struct Refusal {
     /// The call that was refused.
     pub call: Ref,
@@ -271,7 +293,9 @@ pub struct Refusal {
         "tool-changed",
         "blocked",
         "denied",
-        "stale"
+        "stale",
+        "failed",
+        "interrupted"
     ))]
     pub reason: String,
     /// Why, for a person.
@@ -294,6 +318,23 @@ impl Refusal {
         }
     }
 }
+
+impl Refusal {
+    /// The refusal of a `call` that was allowed and has no result, with
+    /// what went wrong in the words of whoever found it.
+    #[must_use]
+    pub fn failed(call: Ref, wrong: &str, created_at: String) -> Refusal {
+        let mut refusal = Refusal::of(call, Reason::Failed, created_at);
+        // a character is at least one grapheme, so this fits the lexicon
+        let room = DETAIL_MAX - refusal.detail.chars().count() - 2;
+        let wrong: String = wrong.chars().take(room).collect();
+        refusal.detail = format!("{}: {wrong}", refusal.detail);
+        refusal
+    }
+}
+
+/// The most a refusal's detail holds, in graphemes.
+const DETAIL_MAX: usize = 1000;
 
 impl Record for Refusal {
     fn check(&self) -> Result<(), String> {

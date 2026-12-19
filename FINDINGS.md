@@ -191,6 +191,66 @@ Almost none of this is Geese's own code. FastATP's `RepoMirror` does the
 verifying, the ordering and the refusing; Geese supplies the loop around
 it (about 150 lines).
 
+### One word in the user's repo stops a service
+
+**Built** (`geese::service`, tested against a real MCP server process).
+
+A service peer holds no switch anyone can flip and takes no command. It
+reads two repos, the user's rules for it and the concierge's calls to
+it, and before each call it asks one question of the rules as they
+stand at that moment. So the user stops a service by editing a record
+in their own repo: change `allow` to `block`, remove the concierge from
+the callers, or delete the rules. The next call ends in a signed
+refusal that says which of those it was. There is no session to
+revoke, no token to rotate and nothing to restart, and the service
+peer's own status record names the exact state of the user's repo it
+is deciding from, so the user can see that the edit arrived.
+
+The same holds in the other direction. A call the concierge deletes
+before it is approved is never run, even if the approval arrives
+later: an approval of a record that is gone approves nothing.
+
+With an agent that holds a token for each MCP server, stopping one
+service means finding where that agent keeps its configuration and
+hoping it reads it again.
+
+### A call has one answer, because of where the answer is kept
+
+**Built** (`Ref::key`, `geese::service`).
+
+A result is kept in the service peer's repo under a key made from the
+call it answers: a hash of the call's address and of the call's own
+bytes. The user's approval of that call is kept under the same key in
+the user's repo. So "has this call been answered" and "did the user
+approve this call" are each one lookup, and a second answer to the same
+call has nowhere to go: it would be the same record.
+
+That is what makes a service peer safe to restart. It keeps no list of
+what it has done. Started again, it reads the calls, and each one
+either has a record under its key or it does not. A call is never run
+twice because a queue was replayed or an acknowledgement was lost.
+Nothing was built for this; it follows from records having addresses
+and hashes.
+
+The one place it cannot reach is inside the MCP server, and workaround
+16 is about that.
+
+### The user's rules outlive a restart, on a disk that cannot change them
+
+**Built** (`Watch::start_frozen`).
+
+A service peer keeps the user's rules on its own disk as a frozen
+repo: FastATP's own notion of a repo this host has no pen for. It takes
+only states that verify under the user's key and are newer than the one
+held. So a service peer that restarts while the user's peer is
+unreachable still has rules to decide from, and how long it may go on
+deciding from them is the user's setting in those same rules. Nothing
+on the service peer's disk can extend that: the time it measures from
+is inside the user's signed commit.
+
+Keeping that copy took about forty lines. Keeping it current is
+workaround 15.
+
 ## Workarounds
 
 ### 1. Logging in to a service
@@ -292,6 +352,13 @@ request and closed after it are still to come.
   - *A server's first repo is public to whoever reaches the server.*
     With one repo that is right. With many, a peer admitted to any desk
     can read the first repo. Geese keeps nothing private there.
+  - *A peer ends up with more than one name.* What a service peer
+    writes is private to the user and the concierge, so it goes in a
+    desk, and a desk has its own key. The user's rules therefore name
+    the service by its desk's DID, and the DID the peer itself goes by
+    is only what it is admitted to other desks under. Rules name
+    repos, which is exact, but the operator sees two DIDs for one
+    service and `geese add` will have to keep them straight.
 - **What it says.** Mixed, and worth being exact about. The mechanism is
   good: a reader of one desk asking for the next gets the same answer a
   stranger gets, the reason anyone can read is a signed record sitting
@@ -518,3 +585,62 @@ that fails the day FastATP closes it.
   hop where a signed record's contents come from a protocol with no
   signatures: whoever sits there decides what "what the server said"
   means, and Geese's answer is "all of it".
+
+### 15. A copy on disk is saved by fetching the whole repo again
+
+**Built** (`Watch::start_frozen`). FastATP todo 0179.
+
+- **What.** A service peer follows the user's rules in two ways at
+  once. A mirror follows the stream, so an edit is seen at once, and
+  it is what decisions read. A frozen repo on disk keeps the copy
+  across a restart. After every change that arrives by the stream,
+  Geese fetches the user's whole repo again, only to have bytes it can
+  save.
+- **Whose limit.** FastATP's, between Geese's own peers. The mirror
+  verifies each commit and holds the present state, in memory only: it
+  cannot be saved, seeded from disk or exported. The frozen repo is
+  durable and takes only a whole repo, never the one commit that just
+  arrived. Each is half of "a verified copy on my disk, kept current",
+  and they do not meet.
+- **Cost.** One full fetch and a new subscription for every commit the
+  user makes. For rules edited by a person that is nothing. It would be
+  for a repo that changes often, so a watch keeps a copy only where it
+  is asked to, and the concierge's calls are followed in memory. The
+  two saves also leave a gap: the place the watch has reached can be
+  newer than the copy on disk. Geese closes it on the safe side. A
+  watch that finds its copy older than its place holds nothing until
+  it reaches the user's peer, and a service peer that holds nothing
+  runs nothing.
+- **What it says.** FastATP already has the hard parts and the right
+  idea: a host with no pen, a consumer that verifies. What is missing
+  is a follower that is durable. A frozen repo that could apply a
+  verified commit, or a mirror that could be given storage, would
+  remove this workaround and the gap with it, and neither bends a
+  tenet.
+
+### 16. A call that may have run
+
+**Built** (`geese::service`, refusals `failed` and `interrupted`).
+
+- **What.** Before a call goes to the MCP server, the service peer
+  leaves a note of it on its own disk. If the peer stops while the call
+  is with the server, the next start finds the note and writes a
+  refusal that says the call was interrupted and may have run. It is
+  never run again. A server that dies or stops answering mid-call ends
+  the same way, as `failed`, and the service peer exits so that it is
+  started afresh with a new server.
+- **Whose limit.** MCP's, at the bridge. A tool call is a request with
+  no identity the server remembers: there is no way to ask "did you
+  run this?" and no key that makes a second send harmless. Past the
+  hop, every step is a record that either exists or does not. On the
+  hop itself there is a moment when nobody can know.
+- **Cost.** A small folder of notes that is not a repo, and an honest
+  third outcome beside "ran" and "refused": the user is told a send or
+  a delete may have happened and has to look. The choice is at most
+  once. The other choice, running it again, would send the email
+  twice.
+- **What it says.** Nothing against FastATP, and something for the
+  design: the uncertainty is confined to the one hop that is not
+  records, and it is written down as a signed record the moment it is
+  known. A service that was itself a peer would write its own result
+  beside its own effect, and there would be no such moment.

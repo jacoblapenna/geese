@@ -451,6 +451,22 @@ fn every_reason_makes_a_refusal_a_person_can_read() {
 }
 
 #[test]
+fn a_failed_call_says_what_went_wrong_in_as_much_as_a_record_holds() {
+    let short = Refusal::failed(call_ref(), "the server said no", WHEN.to_owned());
+    // more than fits, in characters of more than one byte
+    let long = Refusal::failed(call_ref(), &"é".repeat(5000), WHEN.to_owned());
+
+    assert_eq!(short.reason, "failed");
+    assert!(short.detail.starts_with(Reason::Failed.says()));
+    assert!(short.detail.ends_with(": the server said no"));
+    assert_eq!(Refusal::read(&short.record().unwrap()).unwrap(), short);
+    assert_eq!(long.detail.chars().count(), 1000);
+    assert_eq!(Refusal::read(&long.record().unwrap()).unwrap(), long);
+    // a refusal is kept under its call's key, like a result
+    assert_eq!(Refusal::lexicon_json()["defs"]["main"]["key"], "any");
+}
+
+#[test]
 fn a_refusal_names_a_call_and_a_known_reason() {
     let mut unknown = Refusal::of(call_ref(), Reason::Blocked, WHEN.to_owned());
     unknown.reason = "tired".to_owned();
