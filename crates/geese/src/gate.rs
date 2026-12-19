@@ -404,21 +404,26 @@ impl Gate {
             Ok(_) | Err(PeerServerError::Repo(RepoError::NoRecord(_))) => Ok(()),
             Err(error) => Err(GateError::from(error)),
         };
+        // the exact record named, in the service's repo: a key that now
+        // holds another call is left alone
+        let sent = async || {
+            let calls = door.calls.repo().await;
+            let held = shelf::Held::listed(&*calls, Call::NSID);
+            held.iter()
+                .any(|(rkey, cid)| rkey == call.rkey() && cid.to_string() == call.cid)
+        };
         if call.did() != self.main.did() {
-            return gone(door.calls.delete_record(Call::NSID, call.rkey()).await);
+            return match sent().await {
+                true => gone(door.calls.delete_record(Call::NSID, call.rkey()).await),
+                false => Ok(()),
+            };
         }
         if !matches!(self.stands(call).await?, Stands::Waits(_)) {
             return Ok(());
         }
         gone(self.main.delete_record(Call::NSID, call.rkey()).await)?;
         // the same record, if it was let through under this key
-        let sent = {
-            let calls = door.calls.repo().await;
-            let held = shelf::Held::listed(&*calls, Call::NSID);
-            held.iter()
-                .any(|(rkey, cid)| rkey == call.rkey() && cid.to_string() == call.cid)
-        };
-        match sent {
+        match sent().await {
             true => gone(door.calls.delete_record(Call::NSID, call.rkey()).await),
             false => Ok(()),
         }

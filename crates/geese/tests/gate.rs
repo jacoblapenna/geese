@@ -320,6 +320,12 @@ async fn a_call_already_written_can_be_taken_back_from_the_service() {
         panic!("not written")
     };
 
+    // named as it was before it changed, it is not the call there now
+    let mut stale = sent.clone();
+    stale.cid = CID.to_owned();
+    bench.gate.take_back("fetch", &stale).await.unwrap();
+    assert_eq!(bench.sent().await, 1);
+
     bench.gate.take_back("fetch", &sent).await.unwrap();
 
     assert_eq!(bench.sent().await, 0);
