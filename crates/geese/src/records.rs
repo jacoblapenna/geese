@@ -22,7 +22,11 @@
 //!
 //! A record is read with [`Record::read`] and made with [`Record::record`].
 //! Both hold it to its lexicon and to the rules its lexicon cannot say, so
-//! a record that breaks one is never written and never acted on.
+//! a record that breaks one is never written and never acted on. Those
+//! rules are about the one record: that each ref names the right type of
+//! record, that a text is the JSON it should be. Whether the record a ref
+//! names exists and says what this one claims takes the other record, and
+//! is [`crate::custody`]'s to check.
 
 use std::collections::HashSet;
 
@@ -121,6 +125,33 @@ fn json_object(
     }
 }
 
+/// Read a text as a tool the way an MCP server lists one: an object with a
+/// name and an `inputSchema` object. Answers with the name.
+fn listed_tool(text: &str, what: &str) -> Result<String, String> {
+    let listed = json_object(text, what)?;
+    let Some(name) = listed.get("name").and_then(|name| name.as_str()) else {
+        return Err(format!("{what} has no name"));
+    };
+    if !listed.get("inputSchema").is_some_and(|s| s.is_object()) {
+        return Err(format!("{what} has no inputSchema object"));
+    }
+    Ok(name.to_owned())
+}
+
+/// Read a text as a tool's answer the way an MCP server gives one: an
+/// object with a `content` list. Answers with whether it says it failed.
+fn answered(text: &str, what: &str) -> Result<bool, String> {
+    let given = json_object(text, what)?;
+    if !given.get("content").is_some_and(|c| c.is_array()) {
+        return Err(format!("{what} has no content list"));
+    }
+    match given.get("isError") {
+        None => Ok(false),
+        Some(serde_json::Value::Bool(said)) => Ok(*said),
+        Some(_) => Err(format!("{what}'s isError is not true or false")),
+    }
+}
+
 /// A strong ref: which record, and exactly which version of it.
 ///
 /// The URI says where the record lives; the CID is the hash of its bytes.
@@ -178,6 +209,15 @@ impl Ref {
     #[must_use]
     pub fn rkey(&self) -> &str {
         self.parts().nth(2).unwrap_or_default()
+    }
+
+    /// Hold this ref to naming a record of type `R`. `what` names the
+    /// field in the refusal.
+    fn names<R: Lexicon>(&self, what: &str) -> Result<(), String> {
+        if self.collection() == R::NSID {
+            return Ok(());
+        }
+        Err(format!("{what} must name a {}, not {}", R::NSID, self.uri))
     }
 }
 
@@ -251,12 +291,8 @@ impl Tool {
 
 impl Record for Tool {
     fn check(&self) -> Result<(), String> {
-        let listed = json_object(&self.definition, "the definition")?;
-        if listed.get("name").and_then(|name| name.as_str()) != Some(&self.name) {
+        if listed_tool(&self.definition, "the definition")? != self.name {
             return Err("the definition is for another tool than `name` says".to_owned());
-        }
-        if !listed.get("inputSchema").is_some_and(|s| s.is_object()) {
-            return Err("the definition has no inputSchema object".to_owned());
         }
         Ok(())
     }
@@ -335,6 +371,10 @@ impl InferenceRequest {
 
 impl Record for InferenceRequest {
     fn check(&self) -> Result<(), String> {
+        self.said.names::<Ask>("`said`")?;
+        if let Some(after) = &self.after {
+            after.names::<InferenceResult>("`after`")?;
+        }
         if !self.results.is_empty() && self.after.is_none() {
             return Err("results answer a proposal's calls: name it in `after`".to_owned());
         }
@@ -343,10 +383,17 @@ impl Record for InferenceRequest {
             if !names.insert(offered.name.as_str()) {
                 return Err(format!("two tools are offered as {:?}", offered.name));
             }
-            json_object(&offered.definition, "an offered tool's definition")?;
+            offered.tool.names::<Tool>("an offered tool")?;
+            // the name inside is the service's own, which the model may be
+            // shown under another; the shape is a tool's either way
+            listed_tool(&offered.definition, "an offered tool's definition")?;
         }
         for carried in &self.results {
-            json_object(&carried.answer, "a carried result's answer")?;
+            carried.result.names::<ToolResult>("a carried result")?;
+            carried.call.names::<Call>("a carried result's call")?;
+            if answered(&carried.answer, "a carried result's answer")? != carried.is_error {
+                return Err("a carried result's `isError` is not what its answer says".to_owned());
+            }
         }
         Ok(())
     }
@@ -399,6 +446,7 @@ impl InferenceResult {
 
 impl Record for InferenceResult {
     fn check(&self) -> Result<(), String> {
+        self.request.names::<InferenceRequest>("`request`")?;
         let known = [FINISH_STOP, FINISH_CALLS, FINISH_LENGTH, FINISH_ERROR];
         if !known.contains(&self.finish.as_str()) {
             return Err(format!(
@@ -450,6 +498,8 @@ pub struct Call {
 
 impl Record for Call {
     fn check(&self) -> Result<(), String> {
+        self.proposal.names::<InferenceResult>("`proposal`")?;
+        self.tool.names::<Tool>("`tool`")?;
         json_object(&self.arguments, "the arguments").map(|_| ())
     }
 }
@@ -478,16 +528,8 @@ pub struct ToolResult {
 
 impl Record for ToolResult {
     fn check(&self) -> Result<(), String> {
-        let given = json_object(&self.answer, "the answer")?;
-        if !given.get("content").is_some_and(|c| c.is_array()) {
-            return Err("the answer has no content list".to_owned());
-        }
-        let said = match given.get("isError") {
-            None => false,
-            Some(serde_json::Value::Bool(said)) => *said,
-            Some(_) => return Err("the answer's isError is not true or false".to_owned()),
-        };
-        if said != self.is_error {
+        self.call.names::<Call>("`call`")?;
+        if answered(&self.answer, "the answer")? != self.is_error {
             return Err("`isError` is not what the answer says".to_owned());
         }
         Ok(())

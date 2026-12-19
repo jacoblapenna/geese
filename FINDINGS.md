@@ -68,7 +68,7 @@ The peers that write these records come next.
 A tool call is a record in the concierge's repo. It names the model's
 proposal it came from, the proposal names the request it answers, and the
 request names what the user typed. Each name is an address and a hash, so
-a step cannot be edited after another was built on it. The check walks
+a step that changes breaks every later step that names it. The check walks
 from any call back to the user's words, through every earlier round of
 the conversation, and refuses the chain at the first step that does not
 hold: arguments the model did not propose, a tool described to the model
@@ -76,10 +76,21 @@ as something it is not, an answer no service gave, words the user did not
 sign.
 
 An agent that calls MCP servers directly has a log, if it kept one, and
-the log is the agent's own account of itself. Here the model, the
-concierge and the service each signed their own step with their own key,
-so no one of them can rewrite what happened, and a reader needs to trust
-none of them to check it.
+the log is the agent's own account of itself. Here each step sits in the
+repo of the peer that took it, under that peer's key, so no one peer can
+rewrite another's step, and none can rewrite its own without breaking the
+steps built on it.
+
+What the walk does not prove, said plainly:
+
+- **Who should have signed.** It reports whose repo each step is in. It
+  does not decide that the proposal came from a model the user chose, or
+  the answer from the service that owns the tool. The reader holds those
+  against what the user granted. That check arrives with the capability
+  records.
+- **What is missing.** A peer can delete a record from its own repo, and
+  a walk that starts from a call cannot see a call that was removed.
+  Workaround 4 is the answer to that: the user's peer keeps what it saw.
 
 ## Workarounds
 
@@ -202,7 +213,8 @@ check holds every copy to its original.
 **Built** (`Record::check` in `geese::records`).
 
 - **What.** Each record type has a lexicon, which FastATP checks, and
-  beside it a few rules written in code: a text field is a JSON object, a
+  beside it a few rules written in code: a field that carries JSON is a
+  JSON object of the right shape, a ref names the right type of record, a
   result's `isError` is the one its answer carries, a proposal finishes
   with `calls` when and only when it proposes some, one name is one tool
   in a request.

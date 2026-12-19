@@ -128,7 +128,11 @@ fn every_type_has_a_lexicon_anyone_can_check_a_record_against() {
     }
     // a tool is kept under its own name; everything else under a TID
     assert_eq!(docs[1]["defs"]["main"]["key"], "any");
-    assert_eq!(docs[0]["defs"]["main"]["key"], "tid");
+    for (at, doc) in docs.iter().enumerate() {
+        if at != 1 {
+            assert_eq!(doc["defs"]["main"]["key"], "tid", "{}", RECORDS[at]);
+        }
+    }
 }
 
 #[test]
@@ -145,6 +149,11 @@ fn fields_are_camel_case_on_the_wire() {
 
 #[test]
 fn every_type_reads_back_what_it_wrote() {
+    let asked = Ask {
+        text: "Add two and two.".to_owned(),
+        created_at: WHEN.to_owned(),
+    };
+    assert_eq!(Ask::read(&asked.record().unwrap()).unwrap(), asked);
     assert_eq!(Tool::read(&tool().record().unwrap()).unwrap(), tool());
     assert_eq!(
         InferenceRequest::read(&request().record().unwrap()).unwrap(),
@@ -419,4 +428,89 @@ fn a_record_that_breaks_a_rule_is_not_read_either() {
         refused.to_string(),
         "not a valid here.geese.call: the arguments must be a JSON object"
     );
+}
+
+#[test]
+fn a_ref_names_the_type_of_record_its_field_is_for() {
+    let wrong = named(Ask::NSID, "x");
+    let mut said = request();
+    said.said = named(Call::NSID, "x");
+    let mut after = request();
+    after.after = Some(wrong.clone());
+    let mut offered = request();
+    offered.tools[0].tool = wrong.clone();
+    let mut answers = proposal();
+    answers.request = wrong.clone();
+    let mut from = call();
+    from.proposal = wrong.clone();
+    let mut tooled = call();
+    tooled.tool = wrong.clone();
+    let mut answered = result(r#"{"content": []}"#, false);
+    answered.call = wrong.clone();
+
+    assert!(refused(&said).contains("`said` must name a here.geese.ask, not at://"));
+    assert!(refused(&after).contains("`after` must name a here.geese.inference.result"));
+    assert!(refused(&offered).contains("an offered tool must name a here.geese.tool"));
+    assert!(refused(&answers).contains("`request` must name a here.geese.inference.request"));
+    assert!(refused(&from).contains("`proposal` must name a here.geese.inference.result"));
+    assert!(refused(&tooled).contains("`tool` must name a here.geese.tool"));
+    assert!(refused(&answered).contains("`call` must name a here.geese.call"));
+}
+
+fn carrying(result: Ref, call: Ref, answer: &str, is_error: bool) -> InferenceRequest {
+    let mut followed = request();
+    followed.after = Some(named(InferenceResult::NSID, "p"));
+    followed.results.push(CarriedResult {
+        result,
+        call,
+        answer: answer.to_owned(),
+        is_error,
+    });
+    followed
+}
+
+#[test]
+fn a_carried_result_is_held_to_what_a_result_is() {
+    let (result, call) = (named(ToolResult::NSID, "x"), named(Call::NSID, "c"));
+    let fine = r#"{"content": []}"#;
+    let failed = r#"{"content": [], "isError": true}"#;
+    let wrong = named(Ask::NSID, "x");
+
+    assert!(
+        carrying(result.clone(), call.clone(), failed, true)
+            .record()
+            .is_ok()
+    );
+    let flag = "a carried result's `isError` is not what its answer says";
+    assert!(refused(&carrying(result.clone(), call.clone(), failed, false)).ends_with(flag));
+    assert!(refused(&carrying(result.clone(), call.clone(), fine, true)).ends_with(flag));
+    assert!(
+        refused(&carrying(result.clone(), call.clone(), "{}", false))
+            .ends_with("a carried result's answer has no content list")
+    );
+    assert!(
+        refused(&carrying(wrong.clone(), call, fine, false))
+            .contains("a carried result must name a here.geese.result")
+    );
+    assert!(
+        refused(&carrying(result, wrong, fine, false))
+            .contains("a carried result's call must name a here.geese.call")
+    );
+}
+
+#[test]
+fn an_offered_tool_is_held_to_what_a_tool_is() {
+    let mut nameless = request();
+    nameless.tools[0].definition = r#"{"inputSchema": {}}"#.to_owned();
+    let mut schemaless = request();
+    schemaless.tools[0].definition = r#"{"name": "add"}"#.to_owned();
+    // shown to the model under another name than the service's own
+    let mut renamed = request();
+    renamed.tools[0].name = "math__add".to_owned();
+
+    assert!(refused(&nameless).ends_with("an offered tool's definition has no name"));
+    assert!(
+        refused(&schemaless).ends_with("an offered tool's definition has no inputSchema object")
+    );
+    assert!(renamed.record().is_ok());
 }

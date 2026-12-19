@@ -75,6 +75,7 @@ mod tests {
 
         assert_eq!(said.len(), 24);
         assert!(said.ends_with('Z'));
-        assert!(said.as_str() > "2026-01-01T00:00:00.000Z");
+        assert_eq!(&said[4..5], "-");
+        assert_eq!(&said[10..11], "T");
     }
 }

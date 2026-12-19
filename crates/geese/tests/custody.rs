@@ -131,7 +131,7 @@ async fn a_call_the_model_never_proposed_is_refused() {
 
     let why = refusal(&w, &named).await;
 
-    assert_eq!(why, r#"the proposal has no call "call-9""#);
+    assert_eq!(why, r#"the call: the proposal has no call "call-9""#);
 }
 
 #[tokio::test]
@@ -198,7 +198,7 @@ async fn a_tool_the_model_was_never_offered_is_refused() {
 
     assert_eq!(
         why,
-        r#"the model proposed "send_mail", a tool it was never offered"#
+        r#"the call: the model proposed "send_mail", a tool it was never offered"#
     );
 }
 
@@ -224,7 +224,7 @@ async fn a_tool_shown_to_the_model_as_something_else_is_refused() {
 
     assert_eq!(
         why,
-        "the tool the model was shown is not what the tool's record says"
+        "the call: the tool the model was shown is not what the tool's record says"
     );
 }
 
@@ -370,5 +370,77 @@ async fn a_round_whose_proposal_is_gone_is_refused() {
     assert!(
         why.starts_with("round 1 back: the proposal followed: no record at"),
         "{why}"
+    );
+}
+
+/// Work whose second request carries the answer to `call`, a call written
+/// as one of the first proposal's, and the call that came of that request.
+async fn round_answering(mut w: Work, call: &Call) -> (Work, Ref) {
+    let answered = w.concierge.write(call).await;
+    let result = ToolResult {
+        call: answered.clone(),
+        answer: ANSWER.to_owned(),
+        is_error: false,
+        created_at: now(),
+    };
+    let result = w.service.write(&result).await;
+    let carried = CarriedResult {
+        result,
+        call: answered,
+        ..w.carried()
+    };
+    let request = followup(&w, carried);
+    second_round(w, &request).await
+}
+
+#[tokio::test]
+async fn an_answered_call_the_model_never_proposed_is_refused() {
+    let w = work().await;
+    let call = w.call("proposal", "call-9");
+    let (w, last) = round_answering(w, &call).await;
+
+    let why = refusal(&w, &last).await;
+
+    assert_eq!(
+        why,
+        r#"round 1 back: an answered call: the proposal has no call "call-9""#
+    );
+}
+
+#[tokio::test]
+async fn an_answered_call_with_other_arguments_is_refused() {
+    let w = work().await;
+    let mut call = w.call("proposal", "call-1");
+    call.arguments = r#"{"timezone": "Europe/Madrid"}"#.to_owned();
+    let (w, last) = round_answering(w, &call).await;
+
+    let why = refusal(&w, &last).await;
+
+    assert_eq!(
+        why,
+        r#"round 1 back: an answered call's arguments are not the ones proposed as "call-1""#
+    );
+}
+
+#[tokio::test]
+async fn an_answered_call_for_another_tool_is_refused() {
+    let mut w = work().await;
+    let other = Tool {
+        name: "send_mail".to_owned(),
+        definition: definition("send_mail"),
+        created_at: now(),
+    };
+    let other = w.service.write_at(&other, "send_mail").await;
+    let mut call = w.call("proposal", "call-1");
+    call.tool = other;
+    call.name = "send_mail".to_owned();
+    let (w, last) = round_answering(w, &call).await;
+
+    let why = refusal(&w, &last).await;
+
+    assert_eq!(
+        why,
+        "round 1 back: an answered call is for another tool than the one offered as \
+         \"get_current_time\""
     );
 }

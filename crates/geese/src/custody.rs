@@ -17,8 +17,15 @@
 //! capability.
 //!
 //! It checks what the records say. It does not decide who may sign what:
-//! that is the capability's job. A [`Trace`] reports whose repo each step
-//! is in, so the caller can hold that against a capability.
+//! that is the capability's job. A chain that holds says each step names
+//! the one before it, unchanged. It does not say the proposal came from a
+//! model the user chose or the answer from the service that owns the tool.
+//! A [`Trace`] reports whose repo each step is in, and the caller must
+//! hold those against what the user granted before trusting the chain.
+//!
+//! Nor can it see what is not there. A peer can delete a record from its
+//! own repo, and a walk that starts from a call says nothing of calls that
+//! were removed. Keeping what was seen is the job of the user's own peer.
 //!
 //! [`trace`] reads from records the caller has already verified. [`read`]
 //! gathers them from a [`RepoMirror`], which checks each repo's commit
@@ -117,6 +124,57 @@ fn follow<R: Record>(records: &Records, named: &Ref, step: &str) -> Result<R, Br
     R::read(value).map_err(|error| Broken(format!("{step}: the record at {uri} is {error}")))
 }
 
+/// Hold one call to the proposal it names and the request that proposal
+/// answers: the model proposed it, with these arguments, for this tool, and
+/// was shown the tool as its record says. Answers with the tool. `step`
+/// names the call in a refusal.
+fn check_call(
+    records: &Records,
+    call: &Call,
+    proposal: &InferenceResult,
+    request: &InferenceRequest,
+    step: &str,
+) -> Result<Tool, Broken> {
+    let tool: Tool = follow(records, &call.tool, &format!("{step}'s tool"))?;
+    if tool.name != call.name {
+        return Err(Broken(format!(
+            "{step} is for {:?}, but the tool it names is {:?}",
+            call.name, tool.name
+        )));
+    }
+    let Some(proposed) = proposal.proposed(&call.id) else {
+        return Err(Broken(format!(
+            "{step}: the proposal has no call {:?}",
+            call.id
+        )));
+    };
+    if proposed.arguments != call.arguments {
+        return Err(Broken(format!(
+            "{step}'s arguments are not the ones proposed as {:?}",
+            call.id
+        )));
+    }
+    // the model names a tool by the name it was shown, and one name is one tool
+    let Some(shown) = request.offered(&proposed.name) else {
+        return Err(Broken(format!(
+            "{step}: the model proposed {:?}, a tool it was never offered",
+            proposed.name
+        )));
+    };
+    if shown.tool != call.tool {
+        return Err(Broken(format!(
+            "{step} is for another tool than the one offered as {:?}",
+            proposed.name
+        )));
+    }
+    if shown.definition != tool.definition {
+        return Err(Broken(format!(
+            "{step}: the tool the model was shown is not what the tool's record says"
+        )));
+    }
+    Ok(tool)
+}
+
 /// Walk one call back to the user's ask.
 ///
 /// # Errors
@@ -124,48 +182,9 @@ fn follow<R: Record>(records: &Records, named: &Ref, step: &str) -> Result<R, Br
 /// [`Broken`], naming the first step that does not hold.
 pub fn trace(call: &Ref, records: &Records) -> Result<Trace, Broken> {
     let the_call: Call = follow(records, call, "the call")?;
-
-    let tool: Tool = follow(records, &the_call.tool, "the call's tool")?;
-    if tool.name != the_call.name {
-        return Err(Broken(format!(
-            "the call is for {:?}, but the tool it names is {:?}",
-            the_call.name, tool.name
-        )));
-    }
-
     let proposal: InferenceResult = follow(records, &the_call.proposal, "the call's proposal")?;
-    let Some(proposed) = proposal.proposed(&the_call.id) else {
-        return Err(Broken(format!(
-            "the proposal has no call {:?}",
-            the_call.id
-        )));
-    };
-    if proposed.arguments != the_call.arguments {
-        return Err(Broken(format!(
-            "the call's arguments are not the ones proposed as {:?}",
-            the_call.id
-        )));
-    }
-
-    // the model names a tool by the name it was shown, and one name is one tool
     let request: InferenceRequest = follow(records, &proposal.request, "the proposal's request")?;
-    let Some(shown) = request.offered(&proposed.name) else {
-        return Err(Broken(format!(
-            "the model proposed {:?}, a tool it was never offered",
-            proposed.name
-        )));
-    };
-    if shown.tool != the_call.tool {
-        return Err(Broken(format!(
-            "the call is for another tool than the one offered as {:?}",
-            proposed.name
-        )));
-    }
-    if shown.definition != tool.definition {
-        return Err(Broken(
-            "the tool the model was shown is not what the tool's record says".to_owned(),
-        ));
-    }
+    let tool = check_call(records, &the_call, &proposal, &request, "the call")?;
 
     let ask: Ask = follow(records, &request.said, "the request's ask")?;
     if request.words != ask.text {
@@ -215,6 +234,15 @@ fn earlier(records: &Records, last: &InferenceRequest) -> Result<usize, Broken> 
                     "{step}: a carried result answers another call than it is shown for"
                 )));
             }
+        }
+        let prior: InferenceRequest = follow(
+            records,
+            &before.request,
+            &format!("{step}: the request before"),
+        )?;
+        // each answer the model was shown is for a call it had proposed,
+        // held to the same checks as the call being traced
+        for carried in &request.results {
             let answered: Call = follow(
                 records,
                 &carried.call,
@@ -225,12 +253,9 @@ fn earlier(records: &Records, last: &InferenceRequest) -> Result<usize, Broken> 
                     "{step}: a carried result is not for a call of the proposal followed"
                 )));
             }
+            let named = format!("{step}: an answered call");
+            check_call(records, &answered, &before, &prior, &named)?;
         }
-        let prior: InferenceRequest = follow(
-            records,
-            &before.request,
-            &format!("{step}: the request before"),
-        )?;
         if prior.said != request.said || prior.words != request.words {
             return Err(Broken(format!(
                 "{step}: the request before is for other words of the user's"
