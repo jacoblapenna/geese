@@ -35,6 +35,7 @@ fn pace() -> Pace {
         first: Duration::from_millis(10),
         most: Duration::from_millis(80),
         check: Duration::from_millis(400),
+        patience: Duration::from_secs(10),
     }
 }
 
@@ -180,4 +181,18 @@ async fn an_address_already_taken_is_refused_by_name() {
 
     assert_eq!(at, serving.at());
     assert!(format!("{serving:?}").contains("Serving"));
+}
+
+#[tokio::test]
+async fn a_peer_is_never_served_on_every_address_the_machine_has() {
+    let state = tempfile::tempdir().unwrap();
+    let host = Host::open(state.path(), Arc::new(MemoryWireGuard::new()))
+        .await
+        .unwrap();
+
+    for everywhere in ["0.0.0.0:0", "[::]:0"] {
+        let refused = serve(&host, everywhere.parse().unwrap()).await.unwrap_err();
+        assert!(matches!(refused, ServeError::Everywhere(_)), "{everywhere}");
+        assert!(refused.to_string().contains("every address"));
+    }
 }

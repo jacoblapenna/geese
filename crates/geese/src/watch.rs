@@ -19,11 +19,14 @@
 //!   While it cannot, it keeps what it last verified and says what is
 //!   wrong ([`Following::trouble`]), trying again at a slowing pace.
 //! - **It notices silence.** A quiet repo and a dead link look the same
-//!   to whoever is listening. When nothing has come for a while
-//!   ([`Pace::check`]) the watch fetches the whole repo again, so a
-//!   producer that is gone, or that stopped admitting this peer, becomes
-//!   trouble within that long and not at the next record, which may
-//!   never come.
+//!   to whoever is listening. When nothing at all has come for a while
+//!   ([`Pace::check`]) the watch fetches the whole repo again, waiting
+//!   no longer than [`Pace::patience`] for it. So a producer that is
+//!   gone, or that refuses this peer and sends it nothing, becomes
+//!   trouble within those two times together, and not at the next
+//!   record, which may never come. A stream that keeps delivering is
+//!   never doubted: the watch does not find out by itself that it was
+//!   evicted while frames still arrive.
 //! - **It never goes backwards.** Given a file to keep its place in, a
 //!   watch started again refuses any state older than the last one it
 //!   held, however validly signed.
@@ -56,12 +59,13 @@ pub enum WatchError {
     /// The repo to watch is not named by a key.
     #[error("{0} is not a did:key, and a geese peer is always named by its key")]
     NotAKey(String),
-    /// The pace would have the watch retry or check without a pause, or
-    /// wait longer at first than it ever may.
+    /// The pace would have the watch retry, check or give up without a
+    /// pause, or wait longer at first than it ever may.
     #[error(
         "a watch cannot keep this pace: the first wait ({:?}) has to be more than nothing and \
-         no more than the longest ({:?}), and the check ({:?}) more than nothing",
-        .0.first, .0.most, .0.check
+         no more than the longest ({:?}), and the check ({:?}) and the patience ({:?}) more \
+         than nothing",
+        .0.first, .0.most, .0.check, .0.patience
     )]
     Pace(Pace),
     /// The file that keeps the watch's place is there and cannot be used.
@@ -87,12 +91,14 @@ pub struct Pace {
     /// up to this.
     pub most: Duration,
     /// The longest the watch hears nothing before it asks the producer
-    /// for its whole repo again, and the longest it waits on any one
-    /// answer. A quiet repo and a dead link look the same from here, and
-    /// this is how the watch tells them apart: a producer it can no
-    /// longer reach, or that no longer admits it, is trouble within this
-    /// long. Never zero.
+    /// for its whole repo again. A quiet repo and a dead link look the
+    /// same from here, and asking is how the watch tells them apart.
+    /// Never zero.
     pub check: Duration,
+    /// The longest the watch waits on one answer: the whole repo, or
+    /// the stream opening. It has to cover fetching the largest repo
+    /// watched over the slowest link. Never zero.
+    pub patience: Duration,
 }
 
 impl Default for Pace {
@@ -101,6 +107,7 @@ impl Default for Pace {
             first: Duration::from_secs(1),
             most: Duration::from_secs(60),
             check: Duration::from_secs(300),
+            patience: Duration::from_secs(60),
         }
     }
 }
@@ -145,7 +152,8 @@ impl Watch {
         if !identity::is_key(did) {
             return Err(WatchError::NotAKey(did.to_owned()));
         }
-        if pace.first.is_zero() || pace.first > pace.most || pace.check.is_zero() {
+        let unpaused = pace.first.is_zero() || pace.check.is_zero() || pace.patience.is_zero();
+        if unpaused || pace.first > pace.most {
             return Err(WatchError::Pace(pace));
         }
         let mut mirror = RepoMirror::new(did, KeyResolver);
@@ -239,7 +247,7 @@ impl Run {
     async fn forever(mut self, pace: Pace) {
         let mut wait = pace.first;
         loop {
-            let ended = match self.catch_up(pace.check).await {
+            let ended = match self.catch_up(pace.patience).await {
                 Ok(()) => self.stream(pace.check).await,
                 Err(why) => Ended::Failed(why),
             };

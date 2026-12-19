@@ -128,16 +128,18 @@ fn the_same_state_is_the_same_key_and_an_interface_left_behind_is_used() {
     assert_eq!(std::fs::read(state.path().join("wg.key")).unwrap(), kept);
 }
 
-#[test]
-fn reaching_a_peer_admits_its_key_for_its_own_address_and_says_where_it_is() {
+#[tokio::test]
+async fn reaching_a_peer_admits_its_key_for_its_own_address_and_says_where_it_is() {
     let state = tempfile::tempdir().unwrap();
     let (machine, run) = machine();
     let tunnel = Tunnel::up_with(state.path(), "wg0", 51820, run).unwrap();
+    let host = Host::open(state.path(), tunnel).await.unwrap();
     let other = key();
 
-    let address = tunnel.reach(&other, "concierge.example:51820").unwrap();
+    let address = host.reach(&other, "concierge.example:51820").await.unwrap();
 
     assert_eq!(address, overlay_address(&other).unwrap());
+    assert_eq!(tunnel::serves_at(&other, 2583).unwrap().ip(), address);
     let machine = machine.lock().unwrap();
     assert_eq!(machine.peers[&other], format!("{address}/128"));
     assert_eq!(machine.endpoints[&other], "concierge.example:51820");
@@ -145,24 +147,71 @@ fn reaching_a_peer_admits_its_key_for_its_own_address_and_says_where_it_is() {
     assert_eq!(machine.ran.last().unwrap(), &keepalive);
 }
 
-#[test]
-fn a_peer_is_not_reached_by_something_that_is_no_key_or_no_place() {
+#[tokio::test]
+async fn a_peer_is_not_reached_by_something_that_is_no_key_or_no_place() {
     let state = tempfile::tempdir().unwrap();
     let (machine, run) = machine();
     let tunnel = Tunnel::up_with(state.path(), "wg0", 51820, run).unwrap();
+    let host = Host::open(state.path(), tunnel).await.unwrap();
     let other = key();
 
-    let no_key = tunnel.reach("not a key", "host.example:51820").unwrap_err();
-    assert!(matches!(no_key, TunnelError::NotAKey(_)));
+    assert!(host.reach("not a key", "host.example:51820").await.is_err());
     for nowhere in ["", "host.example", "host.example:port", ":51820"] {
-        let refused = tunnel.reach(&other, nowhere).unwrap_err();
-        assert!(matches!(refused, TunnelError::Interface(_)), "{nowhere:?}");
+        let refused = host.reach(&other, nowhere).await;
+        assert!(refused.is_err(), "{nowhere:?}");
     }
-    assert!(machine.lock().unwrap().endpoints.is_empty());
+    // a key that was refused a place is not left admitted
+    let machine = machine.lock().unwrap();
+    assert!(machine.endpoints.is_empty());
+    assert!(machine.peers.is_empty());
     assert!(matches!(
         tunnel::serves_at("not a key", 2583).unwrap_err(),
         TunnelError::NotAKey(_)
     ));
+}
+
+#[tokio::test]
+async fn a_reader_refused_a_place_stays_the_reader_it_was() {
+    let state = tempfile::tempdir().unwrap();
+    let (machine, run) = machine();
+    let tunnel = Tunnel::up_with(state.path(), "wg0", 51820, run).unwrap();
+    let host = Host::open(state.path(), tunnel).await.unwrap();
+    host.desk("calls").await.unwrap();
+    let reader = Reader {
+        did: fastatp::crypto::Signer::generate(fastatp::crypto::SIGNING_ALGORITHM).did_key(),
+        wg_public_key: key(),
+    };
+    host.admit("calls", &reader).await.unwrap();
+
+    assert!(host.reach(&reader.wg_public_key, "nowhere").await.is_err());
+
+    assert!(
+        machine
+            .lock()
+            .unwrap()
+            .peers
+            .contains_key(&reader.wg_public_key)
+    );
+}
+
+#[tokio::test]
+async fn a_keepalive_that_is_refused_is_a_peer_not_reached() {
+    let state = tempfile::tempdir().unwrap();
+    let (machine, run) = machine();
+    let tunnel = Tunnel::up_with(state.path(), "wg0", 51820, run).unwrap();
+    let host = Host::open(state.path(), tunnel).await.unwrap();
+    machine.lock().unwrap().refuses = Some("persistent-keepalive");
+
+    let refused = host
+        .reach(&key(), "concierge.example:51820")
+        .await
+        .unwrap_err();
+
+    assert!(
+        refused.to_string().contains("persistent-keepalive"),
+        "{refused}"
+    );
+    assert!(machine.lock().unwrap().peers.is_empty());
 }
 
 #[test]
@@ -259,10 +308,9 @@ async fn a_host_on_the_tunnel_admits_readers_and_keeps_the_peers_it_reaches() {
         did: fastatp::crypto::Signer::generate(fastatp::crypto::SIGNING_ALGORITHM).did_key(),
         wg_public_key: key(),
     };
-    tunnel
-        .reach(&concierge.wg_public_key, "concierge.example:51820")
+    host.reach(&concierge.wg_public_key, "concierge.example:51820")
+        .await
         .unwrap();
-    host.reaches(&concierge.wg_public_key);
     host.admit("calls", &concierge).await.unwrap();
     // and one that only reads
     let user = Reader {
@@ -277,12 +325,44 @@ async fn a_host_on_the_tunnel_admits_readers_and_keeps_the_peers_it_reaches() {
     host.evict("calls", &user.did).await.unwrap();
     let changed = host.reconcile().await.unwrap();
 
-    assert!(changed.removed.is_empty());
+    assert_eq!(changed, geese::host::Reconciled::default());
+    {
+        let machine = machine.lock().unwrap();
+        let left: Vec<&String> = machine.peers.keys().collect();
+        assert_eq!(left, [&concierge.wg_public_key]);
+    }
+
+    // and if something else takes it off, a reconcile puts it back
+    // with where it is sent to
+    {
+        let mut machine = machine.lock().unwrap();
+        machine.peers.clear();
+        machine.endpoints.clear();
+    }
+    let changed = host.reconcile().await.unwrap();
+    assert_eq!(
+        changed.added,
+        std::slice::from_ref(&concierge.wg_public_key)
+    );
     let machine = machine.lock().unwrap();
-    let left: Vec<&String> = machine.peers.keys().collect();
-    assert_eq!(left, [&concierge.wg_public_key]);
+    assert!(machine.peers.contains_key(&concierge.wg_public_key));
     assert_eq!(
         machine.endpoints[&concierge.wg_public_key],
         "concierge.example:51820"
     );
+}
+
+#[test]
+fn a_key_half_written_is_never_taken_for_a_key() {
+    // a write cut short leaves its scratch file, not the key
+    let state = tempfile::tempdir().unwrap();
+    std::fs::write(state.path().join("wg.key.new"), "half a k").unwrap();
+    let (machine, run) = machine();
+
+    Tunnel::up_with(state.path(), "wg0", 51820, run).unwrap();
+
+    assert!(ran(&machine).contains(&"wg genkey".to_owned()));
+    let kept = std::fs::read_to_string(state.path().join("wg.key")).unwrap();
+    assert!(kept.starts_with("cHJpdmF0ZSBrZXk"));
+    assert!(!state.path().join("wg.key.new").exists());
 }

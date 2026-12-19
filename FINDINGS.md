@@ -169,9 +169,11 @@ wrong. A peer that was never admitted finds out it has been by trying
 again; nothing is restarted.
 
 A quiet repo and a dead link look the same to whoever is listening, so
-when nothing has come for a while the copy asks again. A producer that
-is gone, or that stopped admitting the reader, is reported within that
-time and not at the next record, which may never come.
+when nothing at all has come for a while the copy asks again. A producer
+that is gone, or that refuses the reader and sends it nothing, is
+reported within that while plus the time allowed for an answer, and not
+at the next record, which may never come. Silence is the trigger: a
+stream that keeps delivering is never doubted (workaround 10).
 
 It also keeps its place in a small file. A signed state stays validly
 signed for ever, so a copy started again with nothing to compare against
@@ -385,7 +387,9 @@ that fails the day FastATP closes it.
   shared interface, so a reader's key comes off only when the last desk
   that admits it lets it go.
 - **Cost.** With a desk per audience, a peer admitted to two desks on
-  one host and evicted from one keeps its tunnel, for the other. If it
+  one host and evicted from one keeps its tunnel, for the other. So
+  does a peer the host itself reaches out to, to read that peer's
+  repos: the key stays on the interface for the host's own reading. If it
   had a stream open on the first desk, it goes on receiving that desk's
   new records until the stream breaks for some other reason. A reader
   evicted from its only desk on a host loses the tunnel and the stream
@@ -440,9 +444,13 @@ that fails the day FastATP closes it.
   exactly like a reader of a repo nobody is writing to. Opening the
   connection has no time limit either. Geese's watch promises to say
   what is wrong, so it does not rely on the source for that: when
-  nothing has arrived for a set time it closes the stream, fetches the
-  producer's whole repo again and reopens. An unreachable or refusing
-  producer then shows up as trouble within that time.
+  nothing at all has arrived for a set time (`Pace::check`) it closes
+  the stream, fetches the producer's whole repo again and reopens,
+  waiting no longer than a second set time for each answer
+  (`Pace::patience`). An unreachable or refusing producer that sends
+  nothing then shows up as trouble within the two together. It is
+  silence that sets this off. A reader evicted while its stream keeps
+  delivering, which is workaround 10, is not found out this way.
 - **Whose limit.** FastATP's. A `FrameSource` has no way to say "I have
   lost the producer and am trying", and no cheap way to ask "are you
   there, and am I current".

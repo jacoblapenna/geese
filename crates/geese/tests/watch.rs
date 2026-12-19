@@ -171,8 +171,9 @@ fn quick() -> Pace {
     Pace {
         first: Duration::from_millis(5),
         most: Duration::from_millis(40),
-        // long enough that no test meets it by accident
+        // long enough that no test meets either by accident
         check: Duration::from_secs(30),
+        patience: Duration::from_secs(30),
     }
 }
 
@@ -571,24 +572,38 @@ async fn a_pace_that_would_never_pause_or_outruns_its_own_limit_is_refused() {
     let (host, desk, reader) = producer(folder.path()).await;
     let second = Duration::from_secs(1);
 
-    for (first, most, check) in [
-        (Duration::ZERO, second, second),
-        (second * 2, second, second),
-        (second, second, Duration::ZERO),
+    let steady = Pace {
+        first: second,
+        most: second,
+        check: second,
+        patience: second,
+    };
+
+    for unkeepable in [
+        Pace {
+            first: Duration::ZERO,
+            ..steady
+        },
+        Pace {
+            first: second * 2,
+            ..steady
+        },
+        Pace {
+            check: Duration::ZERO,
+            ..steady
+        },
+        Pace {
+            patience: Duration::ZERO,
+            ..steady
+        },
     ] {
         let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
-        let refused =
-            Watch::start(desk.did(), wire, None, Pace { first, most, check }).unwrap_err();
+        let refused = Watch::start(desk.did(), wire, None, unkeepable).unwrap_err();
         assert!(matches!(refused, WatchError::Pace(_)));
         assert!(refused.to_string().contains("pace"));
     }
     // the same wait every time is a pace
     let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
-    let steady = Pace {
-        first: second,
-        most: second,
-        check: second,
-    };
     assert!(Watch::start(desk.did(), wire, None, steady).is_ok());
 }
 
@@ -649,9 +664,11 @@ impl FrameSource for Blind {
     }
 }
 
+/// A pace that checks often, and waits for an answer far longer than a
+/// busy machine takes to give one.
 fn watchful() -> Pace {
     Pace {
-        check: Duration::from_millis(50),
+        check: Duration::from_millis(200),
         ..quick()
     }
 }
@@ -668,7 +685,7 @@ async fn a_quiet_repo_is_asked_again_and_nothing_is_wrong() {
 
     let mut changes = watch.changes();
     changes.mark_unchanged();
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(1100)).await;
 
     // it looked again, more than once, and had nothing to say about it
     assert!(faults.fetches.load(Ordering::SeqCst) >= before + 2);
@@ -702,8 +719,12 @@ async fn a_peer_that_never_answers_is_trouble_and_not_a_wait_for_ever() {
     let (host, desk, reader) = producer(folder.path()).await;
     let (wire, faults) = Wire::new(&host, &reader.wg_public_key, desk.did());
     faults.unanswered.store(true, Ordering::SeqCst);
+    let impatient = Pace {
+        patience: Duration::from_millis(50),
+        ..quick()
+    };
 
-    let watch = Watch::start(desk.did(), wire, None, watchful()).unwrap();
+    let watch = Watch::start(desk.did(), wire, None, impatient).unwrap();
 
     let following = troubled(&watch, "did not answer for its repo").await;
     assert_eq!(following.held, None);

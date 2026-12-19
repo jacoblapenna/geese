@@ -3,8 +3,8 @@
 //! [`Host`] answers requests and opens no socket. This opens it: one TCP
 //! listener, on the address the caller names, which for a running peer
 //! is its address inside the tunnel and nothing else. There is no
-//! default address and no way to ask for every interface by accident:
-//! the caller says where.
+//! default address, and "every address this machine has" (`0.0.0.0`,
+//! `::`) is refused: the caller says where, and it is one place.
 //!
 //! Each request is handed to FastATP's server together with the address
 //! it came from, which is how a caller is told apart: by the tunnel it
@@ -22,6 +22,13 @@ use crate::host::Host;
 #[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum ServeError {
+    /// The address is every address the machine has, which would serve
+    /// the peer outside its tunnel.
+    #[error(
+        "{0} is every address this machine has: a peer is served on one, the address inside \
+         its tunnel"
+    )]
+    Everywhere(SocketAddr),
     /// The address could not be listened on.
     #[error("cannot listen on {at}: {source}")]
     Listen {
@@ -32,8 +39,9 @@ pub enum ServeError {
     },
 }
 
-/// A peer being served. Dropping it stops the listener and every
-/// connection it has open.
+/// A peer being served. Dropping it stops the listener: nothing new is
+/// accepted. A connection already open, a stream among them, runs on
+/// until it ends by itself or the process does.
 #[derive(Debug)]
 pub struct Serving {
     at: SocketAddr,
@@ -59,8 +67,12 @@ impl Drop for Serving {
 ///
 /// # Errors
 ///
-/// When the address cannot be listened on.
+/// When the address is every address the machine has, or cannot be
+/// listened on.
 pub async fn serve(host: &Host, at: SocketAddr) -> Result<Serving, ServeError> {
+    if at.ip().is_unspecified() {
+        return Err(ServeError::Everywhere(at));
+    }
     let listen = |source| ServeError::Listen { at, source };
     let listener = TcpListener::bind(at).await.map_err(listen)?;
     let at = listener.local_addr().map_err(listen)?;
@@ -72,7 +84,7 @@ pub async fn serve(host: &Host, at: SocketAddr) -> Result<Serving, ServeError> {
         .router()
         .into_make_service_with_connect_info::<SocketAddr>();
     let task = tokio::spawn(async move {
-        // it ends when the task is dropped; a listener that fails by
+        // it ends when the task is aborted; a listener that fails by
         // itself has nothing left to serve
         let _ = axum::serve(listener, service).await;
     });

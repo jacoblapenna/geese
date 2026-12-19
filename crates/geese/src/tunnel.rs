@@ -15,9 +15,10 @@
 //! - **An address nobody assigned.** It is derived from the public key,
 //!   by the function every FastATP peer uses, so a peer that knows the
 //!   key knows the address.
-//! - **No peers.** A new interface admits nobody. Readers are added as
-//!   desks admit them ([`Host`](crate::host::Host)), and
-//!   [`reach`](Tunnel::reach) adds a peer this one reads from.
+//! - **No peers.** A new interface admits nobody. The
+//!   [`Host`](crate::host::Host) puts a reader on it when a desk admits
+//!   one, and a peer this one reads from when it
+//!   [reaches](crate::host::Host::reach) out to it.
 //!
 //! The work is done by the `ip` and `wg` programs, which need
 //! `CAP_NET_ADMIN`. Every command line goes through one function, so a
@@ -31,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fastatp::authz::{
-    AuthzError, WgTool, WireGuardInterface, WireGuardPeer, check_overlay_support, overlay_address,
+    AuthzError, WgTool, WireGuardInterface, check_overlay_support, overlay_address,
 };
 use fastatp::server::FIREHOSE_PATH;
 use fastatp::source::WebSocketSource;
@@ -74,8 +75,7 @@ pub enum TunnelError {
     /// A WireGuard public key is not one.
     #[error("{0:?} is not a WireGuard public key")]
     NotAKey(String),
-    /// The interface would not take a change, an endpoint is not a host
-    /// and a port, or this machine cannot carry the tunnel's addresses.
+    /// This machine cannot carry the tunnel's addresses.
     #[error(transparent)]
     Interface(#[from] AuthzError),
 }
@@ -202,45 +202,6 @@ impl Tunnel {
     pub fn address(&self) -> Ipv6Addr {
         self.address
     }
-
-    /// Reach out to the peer whose interface has the key `public_key`,
-    /// at `endpoint` (`host:port`, the operator's to name). Answers with
-    /// that peer's address inside the tunnel.
-    ///
-    /// The other peer has to have admitted this one's key, or it answers
-    /// nothing. Tell the [`Host`](crate::host::Host) as well
-    /// ([`reaches`](crate::host::Host::reaches)), or its next reconcile
-    /// takes the key off again.
-    ///
-    /// # Errors
-    ///
-    /// When the key is not one, the endpoint is not `host:port`, or `wg`
-    /// refuses.
-    pub fn reach(&self, public_key: &str, endpoint: &str) -> Result<Ipv6Addr, TunnelError> {
-        let not_a_key = |_| TunnelError::NotAKey(public_key.to_owned());
-        let address = overlay_address(public_key).map_err(not_a_key)?;
-        let allowed_ips = WireGuardPeer::new(public_key)
-            .and_then(|peer| peer.allowed_ips())
-            .map_err(not_a_key)?;
-        self.tool.add_peer(public_key, &allowed_ips)?;
-        self.tool.set_endpoint(public_key, endpoint)?;
-        // WireGuard is silent by design, and a router between two peers
-        // forgets a silent pair: the side that reached out keeps saying
-        // it is there
-        command(
-            &self.run,
-            &[
-                "wg",
-                "set",
-                &self.ifname,
-                "peer",
-                public_key,
-                "persistent-keepalive",
-                KEEPALIVE_SECONDS,
-            ],
-        )?;
-        Ok(address)
-    }
 }
 
 /// The interface as FastATP changes it: a reader's key put on when a
@@ -262,8 +223,24 @@ impl WireGuardInterface for Tunnel {
         Ok(self.public_key.clone())
     }
 
+    /// Say where a peer is sent to, and keep saying this peer is there:
+    /// WireGuard is silent by design, and a router between two peers
+    /// forgets a silent pair, so the side that reaches out sends a
+    /// keepalive.
     fn set_endpoint(&self, public_key: &str, endpoint: &str) -> Result<(), AuthzError> {
-        self.tool.set_endpoint(public_key, endpoint)
+        self.tool.set_endpoint(public_key, endpoint)?;
+        let keepalive = [
+            "wg",
+            "set",
+            &self.ifname,
+            "peer",
+            public_key,
+            "persistent-keepalive",
+            KEEPALIVE_SECONDS,
+        ];
+        command(&self.run, &keepalive)
+            .map(|_| ())
+            .map_err(|refused| AuthzError::Enforcement(refused.to_string()))
     }
 }
 
@@ -297,14 +274,22 @@ fn command(run: &Run, argv: &[&str]) -> Result<String, TunnelError> {
     })
 }
 
-/// Write the private key where only this user can read it.
+/// Write the private key where only this user can read it: beside its
+/// place first and then moved into it, so that a write cut short never
+/// leaves half a key where the next boot would take it for a whole one.
 fn keep_key(path: &Path, private: &str) -> std::io::Result<()> {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".new");
+    let beside = PathBuf::from(beside);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
-        .create_new(true)
+        .create(true)
+        .truncate(true)
         .mode(0o600)
-        .open(path)?;
-    writeln!(file, "{private}")
+        .open(&beside)?;
+    writeln!(file, "{private}")?;
+    file.sync_all()?;
+    std::fs::rename(&beside, path)
 }
 
 /// Run a program and answer with what it printed.
