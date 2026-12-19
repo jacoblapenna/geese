@@ -721,6 +721,33 @@ async fn a_limit_lowered_while_stopped_holds_for_rounds_already_asked() {
 }
 
 #[tokio::test]
+async fn work_stopped_at_the_limit_leaves_no_call_waiting() {
+    let cast = Cast::new(&["standin"]).await;
+    cast.rules(&[("echo", MODE_ASK)]).await;
+    let _services = cast.start_services().await;
+    let concierge = cast.start_concierge();
+    let ask = cast.ask(WORDS).await;
+    let (first, _) = cast.first_request().await;
+    cast.propose(&first, &says(&first, "calls", &[("a", "echo")]))
+        .await;
+    let (call, _) = cast.first_call(0).await;
+    drop(concierge);
+
+    // the call waits on the user, and the concierge comes back with a
+    // limit the work is already past
+    let concierge = cast.concierge().with_rounds(0);
+    let _concierge = Running(tokio::spawn(concierge.run()));
+
+    let work = cast.ended(&ask).await;
+    assert_eq!(work.state, STATE_STOPPED);
+    assert!(cast.calls(0).await.is_empty());
+    cast.approve(0, &call).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let desk = cast.seats[0].desk.repo().await;
+    assert!(desk.list_records(ToolResult::NSID).is_empty());
+}
+
+#[tokio::test]
 async fn a_model_that_cannot_answer_stops_the_work_and_says_why() {
     let cast = Cast::new(&[]).await;
     let _model = cast.start_model(Down);

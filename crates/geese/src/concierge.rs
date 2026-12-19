@@ -30,6 +30,8 @@
 //! - **An ask taken back stops.** When the user deletes an ask, its work
 //!   is stopped and the calls nobody has answered are deleted, so an
 //!   approval that arrives later approves nothing.
+//! - **Stopped work leaves nothing waiting.** However work is stopped,
+//!   its calls that nobody has answered are deleted too.
 //! - **It does not start old work.** An ask older than a set age that
 //!   was never started is not started. A concierge that lost its repos
 //!   does not run last month's asks again.
@@ -293,6 +295,11 @@ impl Concierge {
                 continue;
             }
             let stands = self.step(named, ask, &mut written).await?;
+            // stopped work leaves no call waiting: one that ran later
+            // would be answered to nobody
+            if matches!(stands, Stands::Stopped(_)) {
+                self.take_back(named, &written).await?;
+            }
             self.say(named, before.as_ref(), stands).await?;
         }
         // an ask that is gone from the user's repo was taken back. Not
