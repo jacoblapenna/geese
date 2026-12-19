@@ -96,12 +96,27 @@ jobs:
       - name: Read, refuse and evict over a real tunnel
         run: tests/tunnel/run.sh
 
+  install:
+    # A whole install in containers, each peer run from a config file on a
+    # real WireGuard tunnel: rules signed, an ask approved and answered,
+    # then the tool blocked. See tests/install/run.sh.
+    name: install
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load the kernel's WireGuard
+        run: sudo modprobe wireguard
+      - name: Boot an install from config files, then ask, approve and block
+        run: tests/install/run.sh
+
   all-checks-passed:
     # The one check the main-branch ruleset needs to require: it fails when
     # any job above does, and a job added later is covered by adding it to
     # `needs`.
     name: all checks passed
-    needs: [rust, dependencies, tunnel]
+    needs: [rust, dependencies, tunnel, install]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:

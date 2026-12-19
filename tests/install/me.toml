@@ -1,0 +1,21 @@
+# One peer of the install tests/install/run.sh boots. The names here are
+# the containers' own, on a network made for the test.
+name = "me"
+role = "user"
+state = "/state"
+cards = "/cards"
+
+[tunnel]
+interface = "wg0"
+port = 51820
+endpoint = "me:51820"
+serve_port = 2583
+
+[peers]
+concierge = "concierge"
+model = "model"
+services = ["standin"]
+
+[dashboard]
+listen = "127.0.0.1:8080"
+archive = "/archive"

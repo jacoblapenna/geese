@@ -340,6 +340,45 @@ An agent that calls MCP servers keeps a log. A log is the logger's
 account of what happened. This is each party's own signature on its
 own part.
 
+### An install is config files with no secret in them
+
+**Built** (`geese::config`, `geese::cards`, `geese::peer`; four peers
+booted from four files on real tunnels by `tests/install/run.sh`).
+
+Each peer starts from a short file: its name, its role, a state folder,
+its tunnel's ports, and the names of the peers it works with. There is
+no key of any peer in it and no secret two peers share. A peer's
+signing key and its tunnel key are minted by that peer the first time
+it starts, and stay in its folder.
+
+Two things a peer needs from outside are still secrets, and each stays
+with the one peer that uses it. A hosted model's key is kept in a file
+the model peer's config names. A credential an MCP server takes from
+its environment can be written in that service peer's own config, under
+`[server.environment]`, and goes to that one server (see workaround 1
+for logging in).
+
+The peers are then introduced by what is public. Each writes a card to
+a folder the operator shares between them: its DID, its WireGuard
+public key, where to send to, and the DID of each desk it keeps. A peer
+reads the cards of the peers its config names, admits them to the desks
+their role reads, and follows theirs. Who reads which desk is the same
+in every install and is one table in the code.
+
+The first card a peer reads for a name that holds every desk it
+needs from that peer is pinned in its own state folder. After that, a card under that name with another DID, another
+WireGuard key, or another repo behind a desk already seen is refused,
+and the peer stops and says which file to delete if the change was
+meant. So the shared folder is trusted once, at introduction, which is
+the operator's act; after that it can move where a peer is sent to and
+nothing else.
+
+Compare an agent with a list of MCP servers. Its config file is where
+the tokens are, or where the paths to them are, and the one process
+that reads it holds them all. Here the cards could be published, and so
+could every config file but a service peer's that was given a
+credential, which holds that one service's and no other.
+
 ## Workarounds
 
 ### 1. Logging in to a service
@@ -832,3 +871,38 @@ that fails the day FastATP closes it.
   against that pair.
 - **What it says.** Nothing about FastATP, and one more place where an
   address with a hash made a naming problem small.
+
+### 20. Peers are introduced by a folder of cards
+
+**Built** (`geese::cards`).
+
+- **What.** A peer that reads another needs four things nobody can know
+  before that peer first starts: its DID, the public key of its
+  WireGuard interface, where to send to, and the DID of the desk kept
+  for the reader. Each peer writes them to a JSON file in a folder the
+  operator shares between the peers, and each reader pins what it read
+  (see "An install is config files with no secret in them" above).
+- **Whose limit.** FastATP's, between Geese's own peers. A `did:key` is
+  a name that proves who signed something and says nothing about where
+  its owner is. A capability record carries a reader's WireGuard key to
+  the producer, but that is one direction, and it is written after the
+  two have met. Nothing in FastATP is the first hello. A `did:web` peer
+  would say where it is, by needing a domain and a public web address,
+  and nothing in Geese is public.
+- **Cost.** A folder every peer can write to, trusted at the moment of
+  introduction: whatever writes a card first under a name is believed.
+  That is the operator's say-so and no more. A peer rebuilt on purpose
+  has to have its pin deleted by hand on every peer that met it. And
+  because each desk is a repo with a key of its own (workaround 5), a
+  card lists a DID for every desk, and adding a service means the
+  user's peer and the concierge each open a desk, write a new card and
+  are started again.
+- **What it says.** Signing a card with its peer's key would not help:
+  a stranger signs a card for a key of its own just as well, and a peer
+  already met is held to its pin. What is missing is smaller. FastATP
+  could say what an introduction between two key-named peers holds (a
+  DID, a tunnel key, an address) and give it one format, so that two
+  FastATP applications are introduced the same way and a QR code or a
+  pasted line would do. How it travels stays outside FastATP, as it
+  should: an introduction is an act of the operator, never of the
+  network. Todo 0181 in FastATP's tracker.

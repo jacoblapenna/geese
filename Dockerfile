@@ -12,9 +12,9 @@ COPY . .
 # find them.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --locked --release -p geese --bin geese --example tunnel_pair \
+    cargo build --locked --release -p geese --bin geese --bin standin-mcp --example tunnel_pair \
  && mkdir /out \
- && cp target/release/geese target/release/examples/tunnel_pair /out/
+ && cp target/release/geese target/release/standin-mcp target/release/examples/tunnel_pair /out/
 
 # What every peer needs beside the binary. The packages are Bookworm's
 # as they stand on the day of the build, on purpose: a rebuild picks up
@@ -32,6 +32,16 @@ RUN apt-get update \
 FROM base AS tunnel-test
 COPY --from=build /out/tunnel_pair /usr/local/bin/tunnel_pair
 ENTRYPOINT ["tunnel_pair"]
+
+# For tests/install only, and built only when asked for by name: the peer,
+# with the stand-in MCP server for its service peer to run, and curl to
+# ask the dashboard from inside the user's peer.
+FROM base AS install-test
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/geese /out/standin-mcp /usr/local/bin/
+ENTRYPOINT ["geese"]
 
 # The peer: the last stage, so a plain `docker build` makes this one.
 #

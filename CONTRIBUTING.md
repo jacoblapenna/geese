@@ -30,6 +30,7 @@ cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo llvm-cov --locked --workspace --all-targets --ignore-filename-regex 'examples/' --fail-under-lines 85
 tests/tunnel/run.sh
+tests/install/run.sh
 cargo xtask brand
 cargo deny --locked check
 ```
@@ -43,11 +44,13 @@ cargo install --locked --version 0.9.4 cargo-llvm-cov
 cargo install --locked --version 0.22.3 cargo-deny
 ```
 
-`tests/tunnel/run.sh` needs Docker with Compose and a Linux kernel with
-WireGuard (`sudo modprobe wireguard` loads it, if your machine has not).
-It runs three peers in containers on a real tunnel, and removes the
-containers, their network and their volume when it is done. The image it
-built (`geese-tunnel-test`) and the base images it pulled stay in Docker.
+`tests/tunnel/run.sh` and `tests/install/run.sh` need Docker with Compose
+and a Linux kernel with WireGuard (`sudo modprobe wireguard` loads it, if
+your machine has not); the second also needs `jq`. The first runs three
+peers in containers on a real tunnel, and the second a whole install from
+config files. Each removes its containers, network and volume when it is
+done. The images they built (`geese-tunnel-test`, `geese-install-test`)
+and the base images they pulled stay in Docker.
 
 The Rust toolchain is pinned by `rust-toolchain.toml`, every crate by
 `Cargo.lock`, and the container images by digest in the `Dockerfile`. Geese depends on FastATP as released on crates.io, never on
