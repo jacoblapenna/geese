@@ -110,7 +110,8 @@ pub struct User {
     asks: RepoHandle,
     archive: Archive,
     seats: BTreeMap<String, Seat>,
-    /// Held while a record is signed and filed.
+    /// Held while a record is signed and filed, and while one is
+    /// deleted: the user's repos change one decision at a time.
     signing: tokio::sync::Mutex<()>,
 }
 
@@ -282,6 +283,8 @@ impl User {
     /// When no service has that name, or the repo will not be written.
     pub async fn drop_rules(&self, service: &str) -> Result<bool, UserError> {
         let seat = self.seat(service)?;
+        // not while rules are being signed: ones that are put back must
+        // not undo this
         let _one_at_a_time = self.signing.lock().await;
         remove(&seat.control, Rules::NSID, RULES_KEY).await
     }
