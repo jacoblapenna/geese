@@ -13,7 +13,6 @@ serve_port = 2583
 
 [peers]
 user = "me"
-concierge = "concierge"
 
 # the stand-in that proposes the tool the user names: no model to download
 [model]

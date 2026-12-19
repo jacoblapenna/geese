@@ -20,10 +20,12 @@ mod world;
 use std::time::Duration;
 
 use fastatp::lexicon::Lexicon;
-use geese::concierge::{STATE_DONE, STATE_STOPPED, STATE_WORKING, Work, shown_names};
+use geese::concierge::{
+    ConciergeError, STATE_DONE, STATE_STOPPED, STATE_WORKING, Work, shown_names,
+};
 use geese::custody;
 use geese::inference::Rote;
-use geese::records::{Ask, InferenceResult, Record, Ref, ToolResult};
+use geese::records::{Ask, InferenceRequest, InferenceResult, Record, Ref, ToolResult};
 use geese::rules::{MODE_ALLOW, MODE_ASK, Refusal};
 use world::{Cast, Down, Running, WORDS, says, wait_for};
 
@@ -170,10 +172,7 @@ async fn an_ask_taken_back_stops_and_its_waiting_call_is_deleted() {
     let ask = cast.ask(WORDS).await;
     let (call, _) = cast.first_call(0).await;
 
-    cast.asks
-        .delete_record(Ask::NSID, ask.rkey())
-        .await
-        .unwrap();
+    assert!(cast.me.take_back(&ask).await.unwrap());
 
     let work = cast.ended(&ask).await;
     assert_eq!(work.state, STATE_STOPPED);
@@ -491,4 +490,35 @@ fn a_work_record_says_one_thing() {
     assert!(wrong(|work, _| work.state = "resting".to_owned()).contains("resting"));
     assert!(wrong(|work, ask| work.answer = Some(ask)).contains("`answer` must name"));
     assert!(wrong(|work, _| work.ask = work.answer.clone().unwrap()).contains("`ask` must name"));
+}
+
+#[tokio::test]
+async fn a_record_that_cannot_be_filed_is_taken_back_and_the_loop_stops() {
+    let cast = Cast::new(&[]).await;
+    cast.me.ask(WORDS).await.unwrap();
+    // where proofs of what the loop writes go, something is in the way
+    let archive = cast.folder.path().join("archive");
+    for desk in [&cast.report, &cast.requests] {
+        let folder = archive.join(desk.did());
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::write(&folder, "not a folder").unwrap();
+    }
+
+    let stopped = tokio::time::timeout(Duration::from_secs(20), cast.concierge().run())
+        .await
+        .unwrap();
+    assert!(
+        matches!(stopped, ConciergeError::Unfiled { undone: true, .. }),
+        "{stopped}"
+    );
+    // nothing the loop wrote stands: no model was asked, and the user
+    // was told nothing that is not in the trail
+    assert!(
+        cast.requests
+            .repo()
+            .await
+            .list_records(InferenceRequest::NSID)
+            .is_empty()
+    );
+    assert!(cast.report.repo().await.list_records(Work::NSID).is_empty());
 }

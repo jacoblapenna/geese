@@ -19,28 +19,32 @@
 //! missing.
 //!
 //! ```toml
-//! name = "concierge"
-//! role = "concierge"
+//! name = "me"
+//! role = "user"
 //! state = "/state"
 //! cards = "/cards"
 //!
 //! [tunnel]
 //! interface = "wg0"
 //! port = 51820
-//! endpoint = "concierge.example.com:51820"
+//! endpoint = "me.example.com:51820"
 //! serve_port = 2583
 //!
 //! [peers]
-//! user = "me"
 //! model = "model"
 //! services = ["time", "fetch"]
+//!
+//! [dashboard]
+//! listen = "127.0.0.1:8080"
+//! archive = "/archive"
 //! ```
 //!
 //! `[peers]` names the other peers this one works with, by the names on
 //! their cards (see [`cards`](crate::cards)). A role has a table of its
 //! own where it needs one: `[dashboard]` for the user's peer, `[model]`
-//! for the model peer, `[server]` for a service peer, and `[concierge]`
-//! for the concierge's limits, which may be left out. A service peer
+//! for the model peer, `[server]` for a service peer. The user's peer
+//! is also the concierge, the loop that works on what the user asks,
+//! and may have `[concierge]` for that loop's limits. A service peer
 //! whose MCP server wants a credential also has `[login]`: a loopback
 //! address for its own page, and the names of the environment variables
 //! the server reads a credential from. What is typed there is kept in
@@ -115,10 +119,9 @@ pub struct TunnelConfig {
 /// What a peer does, and the other peers it does it with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Role {
-    /// The user's peer: the pen, the archive and the dashboard.
+    /// The user's peer: the pen, the archive, the dashboard, and the
+    /// loop that works on what the user asks.
     User {
-        /// The concierge's name.
-        concierge: String,
         /// The model peer's name.
         model: String,
         /// The service peers' names.
@@ -127,15 +130,6 @@ pub enum Role {
         listen: SocketAddr,
         /// The folder the trail is archived in.
         archive: PathBuf,
-    },
-    /// The concierge.
-    Concierge {
-        /// The user's peer's name.
-        user: String,
-        /// The model peer's name.
-        model: String,
-        /// The service peers' names.
-        services: Vec<String>,
         /// The most times one ask goes to the model, when said.
         rounds: Option<usize>,
         /// How old an ask may be and still be started, when said.
@@ -145,8 +139,6 @@ pub enum Role {
     Model {
         /// The user's peer's name.
         user: String,
-        /// The concierge's name.
-        concierge: String,
         /// The model it asks.
         model: ModelConfig,
     },
@@ -154,8 +146,6 @@ pub enum Role {
     Service {
         /// The user's peer's name.
         user: String,
-        /// The concierge's name.
-        concierge: String,
         /// The MCP server it runs.
         server: ServerConfig,
         /// Its own page, when its server needs a credential typed in.
@@ -169,7 +159,6 @@ impl Role {
     pub fn name(&self) -> &'static str {
         match self {
             Role::User { .. } => "user",
-            Role::Concierge { .. } => "concierge",
             Role::Model { .. } => "model",
             Role::Service { .. } => "service",
         }
@@ -178,29 +167,15 @@ impl Role {
     /// The names of the other peers this one works with.
     #[must_use]
     pub fn peers(&self) -> Vec<&str> {
-        let (one, other, services): (&String, &String, &[String]) = match self {
+        match self {
             Role::User {
-                concierge,
-                model,
-                services,
-                ..
-            } => (concierge, model, services),
-            Role::Concierge {
-                user,
-                model,
-                services,
-                ..
-            } => (user, model, services),
-            Role::Model {
-                user, concierge, ..
+                model, services, ..
+            } => {
+                let services = services.iter().map(String::as_str);
+                std::iter::once(model.as_str()).chain(services).collect()
             }
-            | Role::Service {
-                user, concierge, ..
-            } => (user, concierge, &[]),
-        };
-        let mut peers = vec![one.as_str(), other.as_str()];
-        peers.extend(services.iter().map(String::as_str));
-        peers
+            Role::Model { user, .. } | Role::Service { user, .. } => vec![user.as_str()],
+        }
     }
 }
 
@@ -280,7 +255,6 @@ struct LoginTable {
 #[serde(deny_unknown_fields)]
 struct Peers {
     user: Option<String>,
-    concierge: Option<String>,
     model: Option<String>,
     services: Option<Vec<String>>,
 }
@@ -381,16 +355,17 @@ impl Config {
             ..
         } = file;
         let role = file.role.as_str();
-        if !["user", "concierge", "model", "service"].contains(&role) {
+        if !["user", "model", "service"].contains(&role) {
             return Err(says(format!(
-                "gives role as {role:?}: it is user, concierge, model or service"
+                "gives role as {role:?}: it is user, model or service. There is no concierge \
+                 peer: the user's peer is the concierge"
             )));
         }
         // a table for another role is a mistake worth stopping for: the
         // operator meant something by it, and it would be ignored
         let tables = [
             ("dashboard", "user", dashboard.is_some()),
-            ("concierge", "concierge", concierge.is_some()),
+            ("concierge", "user", concierge.is_some()),
             ("model", "model", model.is_some()),
             ("server", "service", server.is_some()),
             ("login", "service", login.is_some()),
@@ -422,31 +397,22 @@ impl Config {
                 let table = dashboard.ok_or_else(|| {
                     says("has no [dashboard] table, and the user's peer needs one")
                 })?;
-                Role::User {
-                    concierge: need(peers.concierge, "concierge")?,
-                    model: need(peers.model, "model")?,
-                    services: peers.services.unwrap_or_default(),
-                    listen: table.listen,
-                    archive: table.archive,
-                }
-            }
-            "concierge" => {
-                unneeded(peers.concierge.is_some(), "a concierge")?;
-                let table = concierge.unwrap_or(ConciergeTable {
+                let limits = concierge.unwrap_or(ConciergeTable {
                     rounds: None,
                     starting_within_seconds: None,
                 });
-                if table.rounds == Some(0) {
+                if limits.rounds == Some(0) {
                     return Err(says(
                         "gives [concierge] rounds as 0: an ask needs at least one",
                     ));
                 }
-                Role::Concierge {
-                    user: need(peers.user, "user")?,
+                Role::User {
                     model: need(peers.model, "model")?,
                     services: peers.services.unwrap_or_default(),
-                    rounds: table.rounds,
-                    starting_within: table.starting_within_seconds.map(Duration::from_secs),
+                    listen: table.listen,
+                    archive: table.archive,
+                    rounds: limits.rounds,
+                    starting_within: limits.starting_within_seconds.map(Duration::from_secs),
                 }
             }
             "model" => {
@@ -456,11 +422,10 @@ impl Config {
                     .ok_or_else(|| says("has no [model] table, and a model peer needs one"))?;
                 Role::Model {
                     user: need(peers.user, "user")?,
-                    concierge: need(peers.concierge, "concierge")?,
                     model: model_of(table)?,
                 }
             }
-            // a service: the role is one of the four, checked above
+            // a service: the role is one of the three, checked above
             _ => {
                 unneeded(peers.model.is_some(), "a model")?;
                 unneeded(peers.services.is_some(), "services")?;
@@ -478,7 +443,6 @@ impl Config {
                 }
                 Role::Service {
                     user: need(peers.user, "user")?,
-                    concierge: need(peers.concierge, "concierge")?,
                     login: login
                         .map(|login| login_of(login, &table.environment))
                         .transpose()?,

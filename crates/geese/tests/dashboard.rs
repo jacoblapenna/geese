@@ -11,7 +11,7 @@
 mod common;
 mod world;
 
-use geese::dashboard::{Dashboard, DashboardError, ServiceView, Views};
+use geese::dashboard::{Dashboard, DashboardError};
 use geese::inference::Rote;
 use geese::records::Ref;
 use reqwest::{Method, StatusCode};
@@ -476,22 +476,7 @@ async fn only_this_machines_own_page_is_answered() {
 #[tokio::test]
 async fn the_dashboard_is_served_to_this_machine_and_nowhere_else() {
     let cast = Cast::new(&["standin"]).await;
-    let views = |cast: &Cast, names: &[&str]| {
-        let mut watches = cast.follow().into_iter();
-        let mut next = || watches.next().unwrap();
-        let (report, requests, proposals) = (next(), next(), next());
-        let services = names.iter().map(|name| ServiceView {
-            name: (*name).to_owned(),
-            work: next(),
-            service: next(),
-        });
-        Views {
-            report,
-            requests,
-            proposals,
-            services: services.collect(),
-        }
-    };
+    let views = |cast: &Cast, names: &[&str]| cast.views(names);
     let dashboard = Dashboard::new(cast.me.clone(), views(&cast, &["standin"])).unwrap();
     assert!(format!("{dashboard:?}").contains(cast.asks.did()));
 

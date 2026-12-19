@@ -34,7 +34,6 @@ fn refused(top: &str, rest: &str) -> String {
 
 const USER: &str = r#"
 [peers]
-concierge = "concierge"
 model = "model"
 services = ["time", "fetch"]
 
@@ -54,7 +53,7 @@ fn the_users_peer_is_read_whole() {
     assert_eq!(config.tunnel.endpoint, "peer.example.com:51820");
     assert_eq!(config.tunnel.serve_port, 2583);
     assert_eq!(config.role.name(), "user");
-    assert_eq!(config.role.peers(), ["concierge", "model", "time", "fetch"]);
+    assert_eq!(config.role.peers(), ["model", "time", "fetch"]);
     let Role::User {
         listen, archive, ..
     } = &config.role
@@ -66,47 +65,56 @@ fn the_users_peer_is_read_whole() {
 }
 
 #[test]
-fn the_concierge_has_limits_only_when_they_are_said() {
-    let peers = "[peers]\nuser = \"me\"\nmodel = \"model\"\nservices = [\"time\"]\n";
-    let top = "name = \"concierge\"\nrole = \"concierge\"";
-    let plain = Config::parse(&file(top, peers)).unwrap();
-    assert_eq!(plain.role.name(), "concierge");
-    assert_eq!(plain.role.peers(), ["me", "model", "time"]);
+fn the_users_peer_is_the_concierge_and_has_limits_only_when_they_are_said() {
+    let top = "name = \"me\"\nrole = \"user\"";
+    let plain = Config::parse(&file(top, USER)).unwrap();
     assert!(matches!(
         plain.role,
-        Role::Concierge {
+        Role::User {
             rounds: None,
             starting_within: None,
             ..
         }
     ));
 
-    let limits = format!("{peers}\n[concierge]\nrounds = 4\nstarting_within_seconds = 90\n");
+    let limits = format!("{USER}\n[concierge]\nrounds = 4\nstarting_within_seconds = 90\n");
     let limited = Config::parse(&file(top, &limits)).unwrap();
-    let Role::Concierge {
+    let Role::User {
         rounds,
         starting_within,
         ..
     } = limited.role
     else {
-        panic!("not a concierge");
+        panic!("not the user's peer");
     };
     assert_eq!(rounds, Some(4));
     assert_eq!(starting_within, Some(Duration::from_secs(90)));
 
-    let none = format!("{peers}\n[concierge]\nrounds = 0\n");
+    let none = format!("{USER}\n[concierge]\nrounds = 0\n");
     assert!(refused(top, &none).contains("rounds as 0"));
     // no services at all is an install with nothing to call yet
-    let alone = "[peers]\nuser = \"me\"\nmodel = \"model\"\n";
+    let alone = "[peers]\nmodel = \"model\"\n\n[dashboard]\nlisten = \"127.0.0.1:8080\"\n\
+                 archive = \"/archive\"\n";
     assert_eq!(
         Config::parse(&file(top, alone)).unwrap().role.peers(),
-        ["me", "model"]
+        ["model"]
     );
+
+    // there is no concierge peer to run, or to name
+    let said = refused("name = \"concierge\"\nrole = \"concierge\"", USER);
+    assert!(said.contains("the user's peer is the concierge"), "{said}");
+    let named = USER.replace("model = \"model\"", "model = \"model\"\nconcierge = \"c\"");
+    let said = refused(top, &named);
+    assert!(said.contains("concierge"), "{said}");
+    // and its limits are the user's peer's to have
+    let peers = "[peers]\nuser = \"me\"\n\n[model]\nkind = \"rote\"\n[concierge]\nrounds = 4\n";
+    let said = refused("name = \"model\"\nrole = \"model\"", peers);
+    assert!(said.contains("has a [concierge] table"), "{said}");
 }
 
 #[test]
 fn a_model_peer_names_its_model_and_nothing_is_assumed() {
-    let peers = "[peers]\nuser = \"me\"\nconcierge = \"concierge\"\n";
+    let peers = "[peers]\nuser = \"me\"\n";
     let top = "name = \"model\"\nrole = \"model\"";
     let openai = format!(
         "{peers}\n[model]\nkind = \"openai\"\nendpoint = \"http://model.example.com/v1\"\n\
@@ -115,7 +123,7 @@ fn a_model_peer_names_its_model_and_nothing_is_assumed() {
     );
     let config = Config::parse(&file(top, &openai)).unwrap();
     assert_eq!(config.role.name(), "model");
-    assert_eq!(config.role.peers(), ["me", "concierge"]);
+    assert_eq!(config.role.peers(), ["me"]);
     let Role::Model { model, .. } = config.role else {
         panic!("not a model peer");
     };
@@ -162,7 +170,7 @@ fn a_model_peer_names_its_model_and_nothing_is_assumed() {
 
 #[test]
 fn a_service_peer_names_its_server() {
-    let peers = "[peers]\nuser = \"me\"\nconcierge = \"concierge\"\n";
+    let peers = "[peers]\nuser = \"me\"\n";
     let top = "name = \"time\"\nrole = \"service\"";
     let server = format!(
         "{peers}\n[server]\ncommand = [\"some-server\", \"--flag\"]\npatience_seconds = 5\n\
@@ -171,7 +179,7 @@ fn a_service_peer_names_its_server() {
     let written = server.clone();
     let config = Config::parse(&file(top, &server)).unwrap();
     assert_eq!(config.role.name(), "service");
-    assert_eq!(config.role.peers(), ["me", "concierge"]);
+    assert_eq!(config.role.peers(), ["me"]);
     let Role::Service { server, .. } = config.role else {
         panic!("not a service peer");
     };
@@ -236,33 +244,27 @@ fn what_a_role_needs_is_asked_for_by_name() {
             .map(|kept| format!("{kept}\n"))
             .collect()
     };
-    assert!(refused(top, &without("concierge")).contains("no concierge under [peers]"));
     assert!(refused(top, &without("model")).contains("no model under [peers]"));
     let no_page: String = USER.split("[dashboard]").next().unwrap().to_owned();
     assert!(refused(top, &no_page).contains("no [dashboard] table"));
 
-    let concierge = "name = \"concierge\"\nrole = \"concierge\"";
-    assert!(refused(concierge, "[peers]\nmodel = \"model\"\n").contains("no user under [peers]"));
+    let model = "name = \"model\"\nrole = \"model\"";
+    assert!(refused(model, "[model]\nkind = \"rote\"\n").contains("no user under [peers]"));
 }
 
 #[test]
 fn a_table_or_a_peer_another_role_reads_is_refused() {
-    // the user's tables on a concierge
-    let top = "name = \"concierge\"\nrole = \"concierge\"";
-    let said = refused(
-        top,
-        &USER.replace("concierge = \"concierge\"", "user = \"me\""),
-    );
+    // the user's tables on a model peer
+    let top = "name = \"model\"\nrole = \"model\"";
+    let said = refused(top, &USER.replace("model = \"model\"", "user = \"me\""));
     assert!(said.contains("[dashboard] table"), "{said}");
     assert!(said.contains("role = \"user\""), "{said}");
 
     let user = "name = \"me\"\nrole = \"user\"";
     let itself = USER.replace("[peers]", "[peers]\nuser = \"other\"");
     assert!(refused(user, &itself).contains("names a user under [peers]"));
-    let concierge = "[peers]\nuser = \"me\"\nmodel = \"model\"\nconcierge = \"other\"\n";
-    assert!(refused(top, concierge).contains("names a concierge under [peers]"));
 
-    let peers = "[peers]\nuser = \"me\"\nconcierge = \"concierge\"\n";
+    let peers = "[peers]\nuser = \"me\"\n";
     let rote = "[model]\nkind = \"rote\"\n";
     let model = "name = \"model\"\nrole = \"model\"";
     for (extra, named) in [
@@ -287,8 +289,8 @@ fn names_are_plain_and_every_peer_has_its_own() {
     assert!(refused(top, &twice).contains("names \"time\" twice"));
     let itself = USER.replace("\"fetch\"", "\"me\"");
     assert!(refused(top, &itself).contains("names \"me\" twice"));
-    let shared = USER.replace("model = \"model\"", "model = \"concierge\"");
-    assert!(refused(top, &shared).contains("names \"concierge\" twice"));
+    let shared = USER.replace("model = \"model\"", "model = \"time\"");
+    assert!(refused(top, &shared).contains("names \"time\" twice"));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 # A whole install on one network, for tests/install/run.sh: the user's
-# peer, the concierge, a model peer and one service peer, each run from
-# its config file with `geese run`.
+# peer, which is the concierge too, a model peer and one service peer,
+# each run from its config file with `geese run`.
 name: geese-install-test
 
 x-peer: &peer
@@ -21,10 +21,6 @@ services:
     <<: *peer
     hostname: me
     volumes: [cards:/cards, ./me.toml:/config.toml:ro]
-  concierge:
-    <<: *peer
-    hostname: concierge
-    volumes: [cards:/cards, ./concierge.toml:/config.toml:ro]
   model:
     <<: *peer
     hostname: model

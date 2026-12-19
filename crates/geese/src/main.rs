@@ -37,7 +37,7 @@ enum Command {
     },
     /// Run one peer from its config file, until it is stopped.
     ///
-    /// The file says which peer this is (the user's, the concierge, a
+    /// The file says which peer this is (the user's, a
     /// model peer or a service peer), where it keeps its state, and
     /// which other peers it works with. It brings up the peer's
     /// WireGuard interface, which needs `CAP_NET_ADMIN`, and serves the

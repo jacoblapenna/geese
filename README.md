@@ -48,8 +48,7 @@ Geese is a personal executive assistant you host yourself, built on
 
 | Peer | What it does |
 | --- | --- |
-| You | Hold your own key, grant each service its capability, and sign approvals for what needs one. |
-| The concierge | Delegates for you. A loop with a key of its own, no credentials and no model. |
+| You | Your own peer. It holds your keys, keeps each service's rules, signs approvals for what needs one, and runs the concierge: the loop that turns what you ask into requests to a model and calls to services. It holds no service's credentials and no model. |
 | A service peer, one per service | Turns one MCP server into signed records, and is the only place that service's token lives. |
 | A model | A service peer like any other: it answers inference requests with proposals. |
 
@@ -77,7 +76,7 @@ every peer in the cast is the same `geese` program with a different
 configuration. Minting a peer is one command:
 
 ```bash
-cargo run -p geese -- id --state ./state/concierge
+cargo run -p geese -- id --state ./state/me
 ```
 
 That prints the peer's DID. The first run mints a key in the folder you
@@ -90,25 +89,28 @@ Running a peer is one more, with a config file that says which peer it
 is:
 
 ```bash
-geese run --config /etc/geese/concierge.toml
+geese run --config /etc/geese/me.toml
 ```
 
 ```toml
-name = "concierge"
-role = "concierge"            # user, concierge, model or service
+name = "me"
+role = "user"                 # user, model or service
 state = "/state"              # this peer's keys and repos
 cards = "/cards"              # shared by the peers of the install
 
 [tunnel]
 interface = "wg0"
 port = 51820                              # WireGuard, UDP
-endpoint = "concierge.example.com:51820"  # where the other peers send to
+endpoint = "me.example.com:51820"         # where the other peers send to
 serve_port = 2583                         # repos, inside the tunnel only
 
 [peers]                       # the other peers, by the names on their cards
-user = "me"
 model = "model"
 services = ["time", "fetch"]
+
+[dashboard]
+listen = "127.0.0.1:8080"     # the dashboard, on this machine only
+archive = "/archive"          # the trail: proofs of what this peer signed or read
 ```
 
 Nothing in the file has a default that names a place, and it holds no
@@ -119,9 +121,10 @@ public key, where to send to, and the DID of each desk it keeps) to the
 folder they share, and reads the cards of the peers its config names. The
 first card read for a name that holds the desks its reader needs is
 pinned, and a card that later says another key under that name is
-refused. The other roles have one table more:
+refused. Each role has tables of its own:
 `[dashboard]` (a loopback address to listen on and a folder for the
-archive) for the user's peer, `[model]` (an endpoint and a model's name,
+archive) and, if wanted, `[concierge]` (the loop's limits) for the
+user's peer, `[model]` (an endpoint and a model's name,
 or `kind = "rote"` for the stand-in) for a model peer, and `[server]`
 (the MCP server's command line, and an environment it is started with)
 for a service peer. A value under `[server.environment]` is handed to
@@ -136,7 +139,7 @@ up the peer's WireGuard interface, so it needs `CAP_NET_ADMIN` and
 nothing else; in a container, drop every other capability.
 
 A whole install runs end to end this way, in containers: the user's
-peer, the concierge, a model peer and a service peer, each started from
+peer, a model peer and a service peer, each started from
 its config file on a real WireGuard tunnel. The test does what a user
 does, through the user's peer: signs rules, asks, approves the call by
 signing it, reads the answer, walks the call back to the words, then

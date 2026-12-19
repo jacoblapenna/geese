@@ -276,9 +276,9 @@ async fn only_plain_names_are_desks() {
         let refused = host.desk(name).await.err().unwrap();
         assert!(matches!(refused, HostError::DeskName(_)), "{name:?}");
     }
-    let long = "a".repeat(65);
+    let long = "a".repeat(81);
     assert!(host.desk(&long).await.is_err());
-    assert!(host.desk(&"a".repeat(64)).await.is_ok());
+    assert!(host.desk(&"a".repeat(80)).await.is_ok());
     assert!(host.desk("fetch-2").await.is_ok());
     // nothing was made for the names refused
     assert_eq!(host.desks().len(), 2);

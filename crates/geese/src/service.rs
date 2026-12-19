@@ -7,7 +7,7 @@
 //! | Repo | Written by | Holds | Here it is |
 //! | --- | --- | --- | --- |
 //! | control | the user | [`Rules`], [`Approval`]s | a [`Watch`] with a frozen copy on this peer's disk |
-//! | work | the concierge | [`Call`]s | a [`Watch`] |
+//! | work | the user's peer, as the concierge | [`Call`]s | a [`Watch`] |
 //! | service | this peer | [`Tool`]s, [`ToolResult`]s, [`Refusal`]s, its [`Status`] | a desk of this peer's |
 //!
 //! What a [`Service`] does, for as long as it runs:
@@ -182,7 +182,7 @@ impl Service {
     ///
     /// - `desk` is the repo it writes: its tools, its answers and its
     ///   status. Its DID is the service the user's rules name, and the
-    ///   concierge and the user are admitted to read it.
+    ///   user's peer is admitted to read it.
     /// - `calls` watches the repo the concierge keeps for this service.
     /// - `control` watches the repo the user keeps for this service.
     ///   Start it with [`Watch::start_frozen`], so the rules outlive a

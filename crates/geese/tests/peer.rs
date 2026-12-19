@@ -125,23 +125,16 @@ fn standin() -> String {
 
 fn user(folder: &Path, services: &[&str]) -> Config {
     let rest = format!(
-        "[peers]\nconcierge = \"concierge\"\nmodel = \"model\"\nservices = {services:?}\n\n\
-         [dashboard]\nlisten = \"127.0.0.1:{}\"\narchive = {:?}\n",
+        "[peers]\nmodel = \"model\"\nservices = {services:?}\n\n\
+         [dashboard]\nlisten = \"127.0.0.1:{}\"\narchive = {:?}\n\n\
+         [concierge]\nrounds = 8\nstarting_within_seconds = 600\n",
         std::env::var("GEESE_PAGE_PORT").unwrap_or_else(|_| "0".to_owned()),
         folder.join("archive").to_str().unwrap()
     );
     config(folder, "me", "user", &rest)
 }
 
-fn concierge(folder: &Path, services: &[&str]) -> Config {
-    let rest = format!(
-        "[peers]\nuser = \"me\"\nmodel = \"model\"\nservices = {services:?}\n\n\
-         [concierge]\nrounds = 8\nstarting_within_seconds = 600\n"
-    );
-    config(folder, "concierge", "concierge", &rest)
-}
-
-const BETWEEN: &str = "[peers]\nuser = \"me\"\nconcierge = \"concierge\"\n\n";
+const BETWEEN: &str = "[peers]\nuser = \"me\"\n\n";
 
 fn model(folder: &Path) -> Config {
     let rest = format!("{BETWEEN}[model]\nkind = \"rote\"\n");
@@ -249,12 +242,11 @@ async fn sign_rules(base: &str, name: &str) {
 }
 
 #[tokio::test]
-async fn four_config_files_make_an_install_that_answers() {
+async fn three_config_files_make_an_install_that_answers() {
     let folder = tempfile::tempdir().unwrap();
     let at = folder.path();
     let servers = Servers::default();
     let me = stand(&servers, user(at, &["standin"])).await;
-    let desk = stand(&servers, concierge(at, &["standin"])).await;
     let thinker = stand(&servers, model(at)).await;
     let tool = stand(&servers, service(at, "standin", &standin())).await;
 
@@ -262,8 +254,16 @@ async fn four_config_files_make_an_install_that_answers() {
     assert_eq!(me.peer.card().role, "user");
     let desks =
         |stood: &Stood| -> Vec<String> { stood.peer.card().desks.keys().cloned().collect() };
-    assert_eq!(desks(&me), ["concierge", "standin"]);
-    assert_eq!(desks(&desk), ["me", "model", "standin"]);
+    // the user's peer is the concierge: what it asks and how that
+    // stands are its own, and each other peer has a repo of its own
+    let mine = [
+        "asks",
+        "calls-standin",
+        "report",
+        "requests-model",
+        "rules-standin",
+    ];
+    assert_eq!(desks(&me), mine);
     assert_eq!(desks(&thinker), ["proposals"]);
     assert_eq!(desks(&tool), ["service"]);
     assert_eq!(tool.peer.card().endpoint, "standin.example.com:51820");
@@ -271,11 +271,10 @@ async fn four_config_files_make_an_install_that_answers() {
     assert!(format!("{:?}", tool.peer).contains("standin"));
 
     // they start in any order: each waits for the cards it needs
-    let (me, desk, thinker, tool) =
-        tokio::join!(me.start(), desk.start(), thinker.start(), tool.start());
+    let (me, thinker, tool) = tokio::join!(me.start(), thinker.start(), tool.start());
     let (me, told) = me.unwrap();
-    let (desk, thinker, tool) = (desk.unwrap().0, thinker.unwrap().0, tool.unwrap().0);
-    assert_eq!(desk.dashboard(), None);
+    let (thinker, tool) = (thinker.unwrap().0, tool.unwrap().0);
+    assert_eq!(thinker.dashboard(), None);
     assert!(format!("{tool:?}").contains("Running"));
     let page = me.dashboard().unwrap();
     assert!(page.ip().is_loopback());
@@ -287,7 +286,7 @@ async fn four_config_files_make_an_install_that_answers() {
     );
     assert!(
         told.iter()
-            .any(|line| line.starts_with("met \"concierge\", the concierge: did:key:"))
+            .any(|line| line.starts_with("met \"model\", the model: did:key:"))
     );
 
     // and the install does the whole of what it is for
@@ -315,19 +314,28 @@ async fn four_config_files_make_an_install_that_answers() {
 
     // every peer pinned the peers it met, and each watch keeps its place
     for (peer, met) in [
-        ("me", vec!["concierge", "model", "standin"]),
-        ("concierge", vec!["me", "model", "standin"]),
-        ("model", vec!["me", "concierge"]),
-        ("standin", vec!["me", "concierge"]),
+        ("me", vec!["model", "standin"]),
+        ("model", vec!["me"]),
+        ("standin", vec!["me"]),
     ] {
         for other in met {
             let pin = at.join(peer).join("pins").join(format!("{other}.json"));
             assert!(pin.exists(), "{}", pin.display());
         }
     }
-    assert!(at.join("concierge/places").read_dir().unwrap().count() >= 3);
+    assert!(at.join("me/places").read_dir().unwrap().count() >= 2);
     assert!(at.join("standin/control").exists());
-    drop((desk, thinker, tool));
+    // a service peer and a model peer were introduced to the user's
+    // peer and to nobody else
+    for (peer, other) in [("standin", "model"), ("model", "standin")] {
+        assert!(
+            !at.join(peer)
+                .join("pins")
+                .join(format!("{other}.json"))
+                .exists()
+        );
+    }
+    drop((thinker, tool));
 }
 
 #[tokio::test]
@@ -337,15 +345,14 @@ async fn a_peer_started_again_is_the_same_peer_and_drops_readers_no_longer_named
     let start = async |services: &[&str]| {
         let servers = Servers::default();
         let me = stand(&servers, user(at, services)).await;
-        let desk = stand(&servers, concierge(at, services)).await;
         let thinker = stand(&servers, model(at)).await;
         let mut tools = Vec::new();
         for name in services {
             tools.push(stand(&servers, service(at, name, &standin())).await);
         }
-        let cards = (me.peer.card().clone(), desk.peer.card().clone());
-        let (me, desk, thinker) = tokio::join!(me.start(), desk.start(), thinker.start());
-        let mut running = vec![me.unwrap().0, desk.unwrap().0, thinker.unwrap().0];
+        let cards = (me.peer.card().clone(), thinker.peer.card().clone());
+        let (me, thinker) = tokio::join!(me.start(), thinker.start());
+        let mut running = vec![me.unwrap().0, thinker.unwrap().0];
         for tool in tools {
             running.push(tool.start().await.unwrap().0);
         }
@@ -378,16 +385,18 @@ async fn a_peer_started_again_is_the_same_peer_and_drops_readers_no_longer_named
     tools_of(&base, "one").await;
     tools_of(&base, "two").await;
     drop(first);
-    assert_eq!(readers("concierge", "two").await, 2);
-    assert_eq!(readers("me", "two").await, 1);
+    assert_eq!(readers("me", "calls-two").await, 1);
+    assert_eq!(readers("me", "rules-two").await, 1);
 
     // the same folders are the same peers, with the same desks; and the
     // service the config no longer names is read by nobody
     let (second, again) = start(&["one"]).await;
     assert_eq!(again.0.did, cards.0.did);
     assert_eq!(again.1.wg_public_key, cards.1.wg_public_key);
-    assert_eq!(again.1.desks["one"], cards.1.desks["one"]);
-    assert!(!again.1.desks.contains_key("two"));
+    assert_eq!(again.0.desks["calls-one"], cards.0.desks["calls-one"]);
+    assert_eq!(again.0.desks["asks"], cards.0.desks["asks"]);
+    assert!(!again.0.desks.contains_key("calls-two"));
+    assert!(!again.0.desks.contains_key("rules-two"));
     let base = format!("http://{}", second[0].dashboard().unwrap());
     let names = state(&base, "the services", |state| {
         let services = state["services"].as_array()?;
@@ -404,11 +413,14 @@ async fn a_peer_started_again_is_the_same_peer_and_drops_readers_no_longer_named
     let done = ask_and_approve(&base, "one").await;
     assert_eq!(done["answer"], "The tool said: honk");
     drop(second);
-    assert_eq!(readers("concierge", "two").await, 0);
-    assert_eq!(readers("me", "two").await, 0);
-    assert_eq!(readers("concierge", "one").await, 2);
-    assert_eq!(readers("concierge", "model").await, 2);
-    assert_eq!(readers("me", "concierge").await, 1);
+    assert_eq!(readers("me", "calls-two").await, 0);
+    assert_eq!(readers("me", "rules-two").await, 0);
+    assert_eq!(readers("me", "calls-one").await, 1);
+    assert_eq!(readers("me", "rules-one").await, 1);
+    assert_eq!(readers("me", "requests-model").await, 1);
+    // what the user asked, and how it stands, nobody else reads
+    assert_eq!(readers("me", "asks").await, 0);
+    assert_eq!(readers("me", "report").await, 0);
 }
 
 /// Every file under `folder`, but for the one folder a secret belongs in.
@@ -435,17 +447,15 @@ async fn a_key_typed_on_the_services_own_page_reaches_its_server_and_nothing_els
     let at = folder.path();
     let servers = Servers::default();
     let me = stand(&servers, user(at, &["keyed"])).await;
-    let desk = stand(&servers, concierge(at, &["keyed"])).await;
     let thinker = stand(&servers, model(at)).await;
     let login = "[login]\nlisten = \"127.0.0.1:0\"\nsecrets = [\"API_KEY\"]\n";
     let command = [standin(), "--needs".to_owned(), "API_KEY".to_owned()];
     let command: Vec<&str> = command.iter().map(String::as_str).collect();
     let tool = stand(&servers, service_with(at, "keyed", &command, login)).await;
-    let (me, desk, thinker, tool) =
-        tokio::join!(me.start(), desk.start(), thinker.start(), tool.start());
+    let (me, thinker, tool) = tokio::join!(me.start(), thinker.start(), tool.start());
     let (me, _) = me.unwrap();
     let (tool, told) = tool.unwrap();
-    let _others = (desk.unwrap(), thinker.unwrap());
+    let _thinker = thinker.unwrap();
     let base = format!("http://{}", me.dashboard().unwrap());
     let page = format!("http://{}", tool.login().unwrap());
     assert_eq!(me.login(), None);
@@ -546,7 +556,6 @@ async fn a_server_that_will_not_start_with_what_was_typed_is_said_and_waited_on(
     let at = folder.path();
     let servers = Servers::default();
     let me = stand(&servers, user(at, &["keyed"])).await;
-    let desk = stand(&servers, concierge(at, &["keyed"])).await;
     let thinker = stand(&servers, model(at)).await;
     // the server wants a key the page does not ask for: whatever is
     // typed, it refuses to start
@@ -554,10 +563,9 @@ async fn a_server_that_will_not_start_with_what_was_typed_is_said_and_waited_on(
     let command = [standin(), "--needs".to_owned(), "ANOTHER".to_owned()];
     let command: Vec<&str> = command.iter().map(String::as_str).collect();
     let tool = stand(&servers, service_with(at, "keyed", &command, login)).await;
-    let (me, desk, thinker, tool) =
-        tokio::join!(me.start(), desk.start(), thinker.start(), tool.start());
+    let (me, thinker, tool) = tokio::join!(me.start(), thinker.start(), tool.start());
     let (me, (mut tool, told)) = (me.unwrap().0, tool.unwrap());
-    let _others = (desk.unwrap(), thinker.unwrap());
+    let _thinker = thinker.unwrap();
     let base = format!("http://{}", me.dashboard().unwrap());
     let page = format!("http://{}", tool.login().unwrap());
 
@@ -593,16 +601,16 @@ async fn a_peer_that_cannot_have_what_its_role_needs_does_not_start() {
     let at = folder.path();
     let servers = Servers::default();
     let me = stand(&servers, user(at, &["broken"])).await;
-    let desk = stand(&servers, concierge(at, &["broken"])).await;
     // a server that is no MCP server
     let tool = stand(&servers, service(at, "broken", "/nonexistent/server")).await;
-    // its cards are there: the two it reads from opened a desk for it
+    // the user's card is there, with the two desks kept for this peer
     let why = tool.start().await.unwrap_err().to_string();
     assert!(
         why.starts_with("the MCP server could not be started"),
         "{why}"
     );
-    drop((me, desk));
+    let mine = me.peer.card().clone();
+    drop(me);
 
     // a key file that is not there, and an endpoint that is no address
     let key = at.join("no-key");
@@ -629,14 +637,10 @@ async fn a_peer_that_cannot_have_what_its_role_needs_does_not_start() {
     assert!(stopped.await.is_err());
 
     // a card that changed under a pinned name stops a peer at the door
-    let mut forged = stand(&servers, concierge(at, &["broken"]))
-        .await
-        .peer
-        .card()
-        .clone();
+    let mut forged = mine;
     forged.did = common::reader().did;
     std::fs::write(
-        at.join("cards/concierge.json"),
+        at.join("cards/me.json"),
         serde_json::to_string(&forged).unwrap(),
     )
     .unwrap();
@@ -681,23 +685,16 @@ async fn an_install_to_look_at() {
     let servers = Servers::default();
     let services = ["standin", "keyed"];
     let me = stand(&servers, user(at, &services)).await;
-    let desk = stand(&servers, concierge(at, &services)).await;
     let thinker = stand(&servers, model(at)).await;
     let tool = stand(&servers, service(at, "standin", &standin())).await;
     let login = "[login]\nlisten = \"127.0.0.1:0\"\nsecrets = [\"API_KEY\"]\n";
     let command = [standin(), "--needs".to_owned(), "API_KEY".to_owned()];
     let command: Vec<&str> = command.iter().map(String::as_str).collect();
     let keyed = stand(&servers, service_with(at, "keyed", &command, login)).await;
-    let (me, desk, thinker, tool, keyed) = tokio::join!(
-        me.start(),
-        desk.start(),
-        thinker.start(),
-        tool.start(),
-        keyed.start()
-    );
+    let (me, thinker, tool, keyed) =
+        tokio::join!(me.start(), thinker.start(), tool.start(), keyed.start());
     let running = (
         me.unwrap().0,
-        desk.unwrap(),
         thinker.unwrap(),
         tool.unwrap(),
         keyed.unwrap().0,
@@ -705,7 +702,7 @@ async fn an_install_to_look_at() {
     println!("the page is at http://{}", running.0.dashboard().unwrap());
     println!(
         "keyed's own page is at http://{}",
-        running.4.login().unwrap()
+        running.3.login().unwrap()
     );
     std::future::pending::<()>().await;
 }

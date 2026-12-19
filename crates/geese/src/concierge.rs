@@ -1,6 +1,8 @@
-//! The concierge: a loop with a pen, and no model of its own.
+//! The concierge: a loop in the user's peer, with no model of its own.
 //!
-//! The concierge delegates for the user. It holds no credential for any
+//! The concierge is not a peer. It runs inside the user's peer, reads
+//! the asks from the repo that peer writes them in, and writes in repos
+//! that peer keeps. It delegates for the user. It holds no credential for any
 //! service and does no thinking. It reads the user's asks, and for each
 //! one it keeps a piece of work moving by writing records:
 //!
@@ -53,6 +55,7 @@ use thiserror::Error;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
+use crate::archive::{Archive, WriteError};
 use crate::clock;
 use crate::records::{
     Ask, Call, CarriedRefusal, CarriedResult, FINISH_CALLS, FINISH_ERROR, FINISH_LENGTH,
@@ -60,6 +63,7 @@ use crate::records::{
 };
 use crate::rules::Refusal;
 use crate::service::{STATUS_KEY, Status};
+use crate::shelf::Shelf;
 use crate::watch::Watch;
 
 /// The work is going on.
@@ -129,6 +133,19 @@ pub enum ConciergeError {
     /// A record the concierge made is not one its lexicon takes.
     #[error(transparent)]
     Record(#[from] Invalid),
+    /// A record just written could not be filed in the trail.
+    #[error(
+        "{record} could not be filed in the trail ({why}), and {}",
+        if *undone { "it was taken back" } else { "it could not be taken back: it still stands" }
+    )]
+    Unfiled {
+        /// The record.
+        record: String,
+        /// What went wrong.
+        why: String,
+        /// Whether the repo was put back as it was.
+        undone: bool,
+    },
     /// A watch stopped, which it does only by a fault in this program.
     #[error("the watch of {0} stopped")]
     Watch(String),
@@ -172,7 +189,8 @@ struct Written {
 
 /// A concierge at work. See the [module](self).
 pub struct Concierge {
-    asks: Watch,
+    asks: Shelf,
+    archive: Option<Archive>,
     report: RepoHandle,
     requests: RepoHandle,
     proposals: Watch,
@@ -195,14 +213,16 @@ impl std::fmt::Debug for Concierge {
 impl Concierge {
     /// A concierge for one user, thinking with one model.
     ///
-    /// - `asks` watches the repo the user keeps for the concierge.
+    /// - `asks` is the repo the user's asks are in: one this peer keeps
+    ///   itself, or one it follows.
     /// - `report` is the repo the concierge keeps for the user, where
     ///   it says how each ask's work stands.
     /// - `requests` is the repo the concierge keeps for its model peer,
     ///   and `proposals` watches that model peer's own repo.
-    pub fn new(asks: Watch, report: RepoHandle, requests: RepoHandle, proposals: Watch) -> Self {
+    pub fn new(asks: Shelf, report: RepoHandle, requests: RepoHandle, proposals: Watch) -> Self {
         Concierge {
             asks,
+            archive: None,
             report,
             requests,
             proposals,
@@ -222,6 +242,16 @@ impl Concierge {
             work,
             service,
         });
+        self
+    }
+
+    /// File a proof of every record the loop writes in `archive`, as
+    /// it is written: the requests, the calls and how each ask stands
+    /// are part of the trail a call is walked back along, and nobody
+    /// else follows this peer's own repos to keep them.
+    #[must_use]
+    pub fn filing(mut self, archive: Archive) -> Self {
+        self.archive = Some(archive);
         self
     }
 
@@ -251,11 +281,9 @@ impl Concierge {
     }
 
     async fn work(&mut self) -> Result<Infallible, ConciergeError> {
-        let wake = Wake::on(
-            [&self.asks, &self.proposals]
-                .into_iter()
-                .chain(self.seats.iter().map(|seat| &seat.service)),
-        );
+        let watches = std::iter::once(&self.proposals);
+        let watches = watches.chain(self.seats.iter().map(|seat| &seat.service));
+        let wake = Wake::on(&self.asks, watches);
         loop {
             self.pass().await?;
             wake.wait().await?;
@@ -269,22 +297,22 @@ impl Concierge {
         // is taken back when its record is gone, and not when it cannot
         // be read
         let mut there = HashSet::new();
-        let (held, asked) = {
-            let asks = self.asks.read().await;
-            let prefix = format!("{}/", Ask::NSID);
-            let asked = asks.entries().iter().filter_map(|(path, cid)| {
-                let rkey = path.strip_prefix(&prefix)?;
+        let held = self.asks.is_held().await;
+        let asked = self.asks.read(|asks| {
+            let listed = asks.listed(Ask::NSID).into_iter();
+            let asked = listed.filter_map(|(rkey, cid)| {
                 let named = Ref {
-                    uri: format!("at://{}/{path}", asks.did()),
+                    uri: format!("at://{}/{}/{rkey}", asks.did(), Ask::NSID),
                     cid: cid.to_string(),
                 };
                 there.insert(named.key());
                 // a record that is no ask is nothing to work on
-                let ask = asks.get_record(Ask::NSID, rkey).ok()??;
+                let ask = asks.value(Ask::NSID, &rkey)?;
                 Some((named, Ask::read(&ask).ok()?))
             });
-            (asks.rev().is_some(), asked.collect::<Vec<_>>())
-        };
+            asked.collect::<Vec<_>>()
+        });
+        let asked = asked.await;
         for (named, ask) in &asked {
             let key = named.key();
             let before = written.works.get(&key).cloned();
@@ -318,6 +346,32 @@ impl Concierge {
             }
         }
         Ok(())
+    }
+
+    /// Write a record and file the proof of it, or leave the repo as it
+    /// was. A record that is not in the trail does not stand: nothing
+    /// later would file it.
+    async fn write(
+        &self,
+        desk: &RepoHandle,
+        nsid: &str,
+        rkey: &str,
+        record: Value,
+    ) -> Result<(), ConciergeError> {
+        let Some(archive) = &self.archive else {
+            desk.put_record(nsid, rkey, record).await?;
+            return Ok(());
+        };
+        match archive.write(desk, nsid, rkey, record).await {
+            Ok(()) => Ok(()),
+            Err(WriteError::Desk(error)) => Err(error.into()),
+            Err(WriteError::Repo(error)) => Err(error.into()),
+            Err(WriteError::Unfiled { why, undone }) => Err(ConciergeError::Unfiled {
+                record: format!("at://{}/{nsid}/{rkey}", desk.did()),
+                why,
+                undone,
+            }),
+        }
     }
 
     /// Everything the concierge has written, read from its own repos.
@@ -395,10 +449,8 @@ impl Concierge {
             answer,
             created_at: clock::now(),
         };
-        self.report
-            .put_record(Work::NSID, &ask.key(), work.record()?)
-            .await?;
-        Ok(())
+        self.write(&self.report, Work::NSID, &ask.key(), work.record()?)
+            .await
     }
 
     /// Move one ask's work on as far as it goes now.
@@ -581,8 +633,8 @@ impl Concierge {
                 )));
             }
         };
-        self.requests
-            .put_record(InferenceRequest::NSID, &generate_tid(), record)
+        let rkey = generate_tid();
+        self.write(&self.requests, InferenceRequest::NSID, &rkey, record)
             .await?;
         Ok(Stands::Working(match again {
             true => "the model was shown what came back, and is thinking".to_owned(),
@@ -671,7 +723,7 @@ impl Concierge {
                                 message: error.to_string(),
                             }
                         })?;
-                    work.put_record(Call::NSID, &rkey, record).await?;
+                    self.write(work, Call::NSID, &rkey, record).await?;
                     let made = Made {
                         seat,
                         named,
@@ -820,7 +872,8 @@ pub fn shown_names(tools: &[(&str, &str)]) -> Vec<String> {
     shown
 }
 
-/// Something to wait on that wakes when any of several watches changes.
+/// Something to wait on that wakes when the asks or any of several
+/// watches changes.
 struct Wake {
     changed: Arc<Notify>,
     stopped: Arc<std::sync::Mutex<Option<String>>>,
@@ -828,10 +881,24 @@ struct Wake {
 }
 
 impl Wake {
-    fn on<'a>(watches: impl Iterator<Item = &'a Watch>) -> Wake {
+    fn on<'a>(asks: &'a Shelf, watches: impl Iterator<Item = &'a Watch>) -> Wake {
         let changed = Arc::new(Notify::new());
         let stopped = Arc::new(std::sync::Mutex::new(None));
-        let tasks = watches.map(|watch| {
+        let (asked, told) = match asks {
+            Shelf::Followed(watch) => (Some(&**watch), None),
+            Shelf::Own(_, told) => (None, Some(told.clone())),
+        };
+        // a repo of this peer's own says it changed by being told
+        let told = told.map(|told| {
+            let changed = changed.clone();
+            tokio::spawn(async move {
+                loop {
+                    told.notified().await;
+                    changed.notify_one();
+                }
+            })
+        });
+        let tasks = asked.into_iter().chain(watches).map(|watch| {
             let mut changes = watch.changes();
             let did = watch.did().to_owned();
             let (changed, stopped) = (changed.clone(), stopped.clone());
@@ -846,7 +913,7 @@ impl Wake {
             })
         });
         Wake {
-            tasks: tasks.collect(),
+            tasks: tasks.chain(told).collect(),
             changed,
             stopped,
         }

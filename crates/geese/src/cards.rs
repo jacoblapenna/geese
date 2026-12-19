@@ -86,7 +86,7 @@ pub enum CardError {
 pub struct Card {
     /// The peer's name.
     pub name: String,
-    /// Its role: `user`, `concierge`, `model` or `service`.
+    /// Its role: `user`, `model` or `service`.
     pub role: String,
     /// Its DID.
     pub did: String,

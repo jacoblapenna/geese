@@ -65,7 +65,8 @@ and it is the user's repo that says so, never the peer's own folder.
 **Built**, as the record shapes and the check (`geese::custody::trace`).
 The peers that write these records come next.
 
-A tool call is a record in the concierge's repo. It names the model's
+A tool call is a record in the repo the user's peer keeps for that
+service. It names the model's
 proposal it came from, the proposal names the request it answers, and the
 request names what the user typed. Each name is an address and a hash, so
 a step that changes breaks every later step that names it. The check walks
@@ -126,7 +127,7 @@ for the assistant to lose its reach.
 doorman and on a real WireGuard tunnel).
 
 Each peer keeps a separate repo for each audience. A service peer reads
-the desk the concierge keeps for it and no other, and when it asks for
+the desks the user's peer keeps for it and no other, and when it asks for
 another desk it gets the answer a stranger gets: the repo is not even
 admitted to exist. Who is asking is settled by the WireGuard tunnel the
 request arrives through, and never by anything the request says about
@@ -196,10 +197,10 @@ it (about 150 lines).
 **Built** (`geese::service`, tested against a real MCP server process).
 
 A service peer holds no switch anyone can flip and takes no command. It
-reads two repos, the user's rules for it and the concierge's calls to
+reads two repos of the user's peer, the rules for it and the calls to
 it, and before each call it asks one question of the rules as they
 stand at that moment. So the user stops a service by editing a record
-in their own repo: change `allow` to `block`, remove the concierge from
+in their own repo: change `allow` to `block`, remove the calls repo from
 the callers, or delete the rules. The next call ends in a signed
 refusal that says which of those it was. There is no session to
 revoke, no token to rotate and nothing to restart, and the service
@@ -279,13 +280,13 @@ the hosted model's API key lives in that peer and nowhere else.
 ### The concierge remembers nothing, and loses nothing
 
 **Built** (`geese::concierge`, an ask to an answer end to end in tests
-with four real peers, the stand-in model and the stand-in MCP server).
+with three real peers, the stand-in model and the stand-in MCP server).
 
 The concierge is the one part of an agent that usually holds
 everything: the conversation, the tool list, every service's token,
-the loop. Here it holds a pen and nothing else. It has no credential
-for any service, it does no thinking, and it keeps no state of its
-own. Where a piece of work stands is read from the repos each time:
+the loop. Here it is a loop inside the user's peer that writes records
+and nothing else. It has no credential for any service, it does no
+thinking, and it keeps no state of its own. Where a piece of work stands is read from the repos each time:
 its own requests and calls, the model's proposals, the services'
 results and refusals. Stop it with a call waiting on the user, sign
 the approval while it is down, start it again, and the work carries on
@@ -303,7 +304,7 @@ peer has read the deletion, an approval approves a record that is no
 longer there, and the service peer runs nothing. An approval that
 gets there first is an approval of a call that was still asked for.
 
-For each ask it writes one record in a repo the user reads: working
+For each ask it writes one record in a repo the dashboard reads: working
 and on what, done with the address of the proposal that is the answer,
 or stopped and why. A dashboard needs nothing else to show progress,
 and nothing in it is the concierge's word alone: the answer it points
@@ -503,9 +504,10 @@ was not to move the secret at all.
 request and closed after it are still to come.
 
 - **What.** Reading is granted per repo, never per record. So each set of
-  readers has its own repo, which Geese calls a desk: one between the
-  concierge and each service, one where the user keeps each service's
-  rules. A desk has its own key, minted when it is opened, and its
+  readers has its own repo, which Geese calls a desk: the asks
+  and the report the user's peer keeps for itself, one for each model's
+  requests, one where it writes each service's calls, one where the
+  user keeps each service's rules. A desk has its own key, minted when it is opened, and its
   readers are capability records inside it.
 - **Whose limit.** FastATP's, and by its own account: different
   listeners means different repos.
@@ -523,7 +525,7 @@ request and closed after it are still to come.
     With one repo that is right. With many, a peer admitted to any desk
     can read the first repo. Geese keeps nothing private there.
   - *A peer ends up with more than one name.* What a service peer
-    writes is private to the user and the concierge, so it goes in a
+    writes is private to the user, so it goes in a
     desk, and a desk has its own key. The user's rules therefore name
     the service by its desk's DID, and the DID the peer itself goes by
     is only what it is admitted to other desks under. Rules name
@@ -640,10 +642,11 @@ that fails the day FastATP closes it.
   had a stream open on the first desk, it goes on receiving that desk's
   new records until the stream breaks for some other reason. A reader
   evicted from its only desk on a host loses the tunnel and the stream
-  with it. In the cast Geese ships, a service reads one desk on each
-  host, so removing a service always cuts it off. The case that leaks is
-  a peer the user keeps for one purpose and removes for another, which
-  today means the concierge.
+  with it. In the cast Geese ships, a service reads two desks on the
+  user's peer, its rules and its calls. Removing a service takes it off
+  both, and that cuts it off. The case that leaks is a service taken
+  off one of the two and left on the other: it keeps the tunnel, and a
+  stream it had open on the first runs on.
 - **What Geese does.** Nothing clever. The way to cut the stream from
   the application is to stop hosting the desk and host it again, which
   drops every reader and leaves two live handles on one repo. That is a
@@ -782,7 +785,7 @@ that fails the day FastATP closes it.
 - **Cost.** One full fetch and a new subscription for every commit the
   user makes. For rules edited by a person that is nothing. It would be
   for a repo that changes often, so a watch keeps a copy only where it
-  is asked to, and the concierge's calls are followed in memory. The
+  is asked to, and the calls are followed in memory. The
   two saves also leave a gap: the place the watch has reached can be
   newer than the copy on disk. Geese closes it on the safe side. A
   watch that finds its copy older than its place holds nothing until
@@ -919,8 +922,8 @@ that fails the day FastATP closes it.
   has to have its pin deleted by hand on every peer that met it. And
   because each desk is a repo with a key of its own (workaround 5), a
   card lists a DID for every desk, and adding a service means the
-  user's peer and the concierge each open a desk, write a new card and
-  are started again.
+  user's peer opens two desks, writes a new card and is started
+  again.
 - **What it says.** Signing a card with its peer's key would not help:
   a stranger signs a card for a key of its own just as well, and a peer
   already met is held to its pin. What is missing is smaller. FastATP
@@ -930,3 +933,41 @@ that fails the day FastATP closes it.
   pasted line would do. How it travels stays outside FastATP, as it
   should: an introduction is an act of the operator, never of the
   network. Todo 0181 in FastATP's tracker.
+
+### 21. A peer is not told when its own repo changes
+
+**Built** (`geese::shelf`, `geese::user`).
+
+- **What.** The concierge is a loop inside the user's peer. It works on
+  asks, and the asks are in a repo that same peer writes. A reader of
+  another peer's repo is told of every commit by the firehose. The
+  owner of a repo has no such thing: the handle that writes a record
+  says nothing to the rest of the process. So the code that signs an
+  ask also rings a bell (`User::asked`), and the loop wakes on it. The
+  loop reads followed repos and its own through one type, `Shelf`, so
+  nothing else in it knows which kind it has.
+- **Whose limit.** FastATP's, between parts of one peer. The only way
+  to a hosted repo's stream is `PeerServer::subscribe`, which takes a
+  reader's request and asks the reader gate who is calling. An owner
+  that used it would pose as a reader of its own repo and decode frames
+  of records it just wrote.
+- **Cost.** Small, and one sharp edge: the bell is rung by the code
+  that writes, not by the repo. A second writer of asks that forgot to
+  ring it would leave the loop asleep until something else woke it. A
+  test caught exactly that when it deleted an ask through the handle
+  and not through `User::take_back`.
+- **What it says.** This is the plumbing FastATP leaves to the
+  application, and Geese's answer is twenty lines. But every peer that
+  acts on its own records will write the same twenty, and get the same
+  edge. A handle that could hand out "this repo has a new commit" to
+  its owner, with no gate and no frames, would close it. Todo 0182 in
+  FastATP's tracker.
+- **What was given up.** Before this, the concierge was a peer with a
+  key of its own, and the user's peer followed it. A concierge that was
+  broken into could ask for calls and could not approve one. Now the
+  loop runs in the process that holds the user's keys, so that line is
+  inside one program and no longer between two machines. What was
+  gained: one peer and one tunnel pair fewer (the desks it kept are
+  now the user's peer's), and
+  nothing in the install delegates for the user from somewhere the user
+  is not.

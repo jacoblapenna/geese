@@ -3,7 +3,8 @@
 //! Everything the user decides is a record this peer signs, in a repo
 //! only it writes:
 //!
-//! - an [`Ask`], in the repo it keeps for the concierge;
+//! - an [`Ask`], in a repo nobody else reads: the concierge is a loop
+//!   in this same peer, told of each ask as it is signed;
 //! - the [`Rules`] for a service and an [`Approval`] of one call, in the
 //!   repo it keeps for that service and no other.
 //!
@@ -17,7 +18,7 @@
 //! two, the record was live, and a peer that read it then may have acted
 //! on it.
 //!
-//! The user's peer also keeps the trail. It follows the concierge, the
+//! The user's peer also keeps the trail. It follows the
 //! model peer and each service peer through an [`Archive`], and files a
 //! proof of its own records there as it signs them. So a call walks back
 //! to the words the user typed from this peer's disk alone
@@ -26,6 +27,7 @@
 //! key and not against this peer's say-so.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use fastatp::lexicon::Lexicon;
 use fastatp::repo::RepoError;
@@ -33,8 +35,9 @@ use fastatp::server::{PeerServerError, RepoHandle};
 use fastatp::source::FrameSource;
 use fastatp::tid::generate_tid;
 use thiserror::Error;
+use tokio::sync::Notify;
 
-use crate::archive::{Archive, ArchiveError};
+use crate::archive::{Archive, ArchiveError, WriteError};
 use crate::clock;
 use crate::custody::{self, Broken, Trace};
 use crate::records::{Ask, Invalid, Record, Ref};
@@ -108,6 +111,7 @@ struct Seat {
 /// The user's peer. See the [module](self).
 pub struct User {
     asks: RepoHandle,
+    asked: Arc<Notify>,
     archive: Archive,
     seats: BTreeMap<String, Seat>,
     /// Held while a record is signed and filed, and while one is
@@ -141,6 +145,7 @@ impl User {
     pub fn new(asks: RepoHandle, archive: Archive) -> User {
         User {
             asks,
+            asked: Arc::new(Notify::new()),
             archive,
             seats: BTreeMap::new(),
             signing: tokio::sync::Mutex::default(),
@@ -158,6 +163,13 @@ impl User {
         };
         self.seats.insert(name.to_owned(), seat);
         self
+    }
+
+    /// Told each time an ask is signed or taken back: what the loop
+    /// that works on the asks waits on.
+    #[must_use]
+    pub fn asked(&self) -> Arc<Notify> {
+        self.asked.clone()
     }
 
     /// The archive this peer keeps.
@@ -205,37 +217,14 @@ impl User {
         // one signature at a time: the proof filed is of the record
         // just written, and what was there before is known
         let _one_at_a_time = self.signing.lock().await;
-        let before = desk.repo().await.get_record(R::NSID, rkey)?;
-        desk.put_record(R::NSID, rkey, value).await?;
         // the user's own words are part of the trail, and nobody else
         // keeps them once they are replaced or taken back
-        let filed = async {
-            let proof = desk.repo().await.prove(R::NSID, rkey)?;
-            let path = format!("{}/{rkey}", R::NSID);
-            match self.archive.keep(&proof, desk.did(), &path).await? {
-                true => Ok(()),
-                false => Err(UserError::Unfiled {
-                    why: "the proof of it did not hold".to_owned(),
-                    undone: true,
-                }),
-            }
-        };
-        let Err(unfiled) = filed.await else {
-            return Ok(named);
-        };
-        // a record that is not in the trail does not stand: the repo is
-        // put back as it was
-        let undone = match before {
-            Some(before) => desk.put_record(R::NSID, rkey, before).await.map(|_| ()),
-            None => desk.delete_record(R::NSID, rkey).await.map(|_| ()),
-        };
-        Err(UserError::Unfiled {
-            why: match unfiled {
-                UserError::Unfiled { why, .. } => why,
-                other => other.to_string(),
-            },
-            undone: undone.is_ok(),
-        })
+        match self.archive.write(desk, R::NSID, rkey, value).await {
+            Ok(()) => Ok(named),
+            Err(WriteError::Unfiled { why, undone }) => Err(UserError::Unfiled { why, undone }),
+            Err(WriteError::Desk(error)) => Err(error.into()),
+            Err(WriteError::Repo(error)) => Err(error.into()),
+        }
     }
 
     /// Ask for something, in the user's words.
@@ -249,7 +238,9 @@ impl User {
             text: words.to_owned(),
             created_at: clock::now(),
         };
-        self.sign(&self.asks, &generate_tid(), &ask).await
+        let signed = self.sign(&self.asks, &generate_tid(), &ask).await;
+        self.asked.notify_one();
+        signed
     }
 
     /// Take an ask back. The concierge stops its work and deletes the
@@ -266,7 +257,9 @@ impl User {
         // not while a record is being signed: one that is put back
         // must not undo this
         let _one_at_a_time = self.signing.lock().await;
-        remove(&self.asks, Ask::NSID, ask.rkey()).await
+        let gone = remove(&self.asks, Ask::NSID, ask.rkey()).await;
+        self.asked.notify_one();
+        gone
     }
 
     /// Sign the rules for a service: which tools may run, which need the
