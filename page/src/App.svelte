@@ -13,12 +13,22 @@
   let asking = $state(false);
   let refused = $state('');
 
+  /** Looks are numbered as they start, and the newest answer shown wins. */
+  let started = 0;
+  let shown = 0;
+
   async function look() {
+    const mine = ++started;
     try {
-      held = await api.state();
+      const seen = await api.state();
+      // an answer that a later look's answer has overtaken is out of
+      // date; a slow one that nothing has overtaken is still the news
+      if (mine < shown) return;
+      shown = mine;
+      held = seen;
       unreachable = '';
     } catch (error) {
-      unreachable = error.message;
+      if (mine >= shown) unreachable = error.message;
     }
   }
 
@@ -51,7 +61,7 @@
     asks
       .flatMap((asked) => asked.calls.map((call) => ({ call, words: asked.words })))
       .filter(({ call }) => call.needsYou)
-      .reverse(),
+      .sort((one, other) => one.call.createdAt.localeCompare(other.call.createdAt)),
   );
   const peers = $derived(
     held

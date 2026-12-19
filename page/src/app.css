@@ -122,7 +122,8 @@ button.danger {
 }
 
 :focus-visible {
-  outline: 2px solid var(--primary);
+  /* the brand as a line that shows on either page: deeper on a light one */
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 

@@ -158,7 +158,9 @@ tool of a service to run, ask each time or never and sign that, stop a
 service by deleting its rules, approve or deny one call by signing it,
 read the answer, and walk any call back to the words that asked for it.
 The page holds no key. Each button is a request to a small JSON
-interface on the same peer, which signs. The peer checks that a request
+interface on the same peer. An ask, a set of rules and an approval are
+records that peer signs; taking an ask back and stopping a service
+delete a record, and reading the state or a trail signs nothing. The peer checks that a request
 is for its own address and from its own page, because loopback is every
 page open in the browser, and the page is sent with a policy that lets
 it load only its own files. It is built into the `geese` binary:

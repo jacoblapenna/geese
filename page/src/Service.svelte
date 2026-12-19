@@ -23,6 +23,17 @@
       (service.rules !== null && rest !== service.rules.otherwise),
   );
 
+  /**
+   * Rules signed for tools the service does not list right now. A
+   * server's list changes, and a tool that comes back is held to what
+   * was signed for it: signing a change to another tool keeps these.
+   */
+  const unlisted = $derived(
+    (service.rules?.tools ?? []).filter(
+      (rule) => !service.tools.some((tool) => tool.name === rule.name),
+    ),
+  );
+
   async function run(change) {
     busy = true;
     refused = '';
@@ -41,7 +52,10 @@
   const sign = () =>
     run(() =>
       api.setRules(service.name, {
-        tools: service.tools.map((tool) => ({ name: tool.name, mode: mode(tool) })),
+        tools: [
+          ...service.tools.map((tool) => ({ name: tool.name, mode: mode(tool) })),
+          ...unlisted.map((rule) => ({ name: rule.name, mode: rule.mode })),
+        ],
         otherwise: rest,
         freshForSeconds: service.rules?.freshForSeconds ?? null,
       }),
@@ -112,6 +126,15 @@
     </ul>
   {/if}
 
+  {#if unlisted.length}
+    <p class="small muted">
+      Signed for tools it does not list now, and kept:
+      {#each unlisted as rule, index (rule.name)}
+        {index ? ', ' : ''}<code>{rule.name}</code> ({rule.mode})
+      {/each}
+    </p>
+  {/if}
+
   {#if service.status?.unoffered.length}
     <p class="small muted">
       Not offered to the model:
@@ -156,6 +179,8 @@
     display: grid;
     min-width: 0;
     flex: 1;
+    /* a tool's name is the server's to choose, and may be one long word */
+    overflow-wrap: anywhere;
   }
 
   li {
