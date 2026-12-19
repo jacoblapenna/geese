@@ -60,6 +60,27 @@ peer that is lost or may have been copied is cut off the way any peer is:
 the user deletes the capabilities that name it. Absence is revocation,
 and it is the user's repo that says so, never the peer's own folder.
 
+### Every step names the exact record before it
+
+**Built**, as the record shapes and the check (`geese::custody::trace`).
+The peers that write these records come next.
+
+A tool call is a record in the concierge's repo. It names the model's
+proposal it came from, the proposal names the request it answers, and the
+request names what the user typed. Each name is an address and a hash, so
+a step cannot be edited after another was built on it. The check walks
+from any call back to the user's words, through every earlier round of
+the conversation, and refuses the chain at the first step that does not
+hold: arguments the model did not propose, a tool described to the model
+as something it is not, an answer no service gave, words the user did not
+sign.
+
+An agent that calls MCP servers directly has a log, if it kept one, and
+the log is the agent's own account of itself. Here the model, the
+concierge and the service each signed their own step with their own key,
+so no one of them can rewrite what happened, and a reader needs to trust
+none of them to check it.
+
 ## Workarounds
 
 ### 1. Logging in to a service
@@ -108,7 +129,7 @@ was not to move the secret at all.
 
 ### 3. JSON carried as text
 
-**Designed.**
+**Built** (`geese::records`).
 
 - **What.** A tool's definition, a call's arguments and a service's
   answer are kept in records as JSON text, not as record fields.
@@ -153,7 +174,8 @@ was not to move the secret at all.
 
 ### 6. Copies handed to the model
 
-**Designed.**
+**Built** as record shapes (`OfferedTool`, `CarriedResult`), and the
+check holds every copy to its original.
 
 - **What.** A request to a model carries copies of the tool definitions
   and results it needs, with references to the originals.
@@ -174,3 +196,28 @@ was not to move the secret at all.
   socket, which is root on the host, and a web page must not hold that.
 - **Cost.** Setup is split between a terminal and the dashboard.
 - **What it says.** Nothing about FastATP.
+
+### 8. Rules a lexicon cannot say
+
+**Built** (`Record::check` in `geese::records`).
+
+- **What.** Each record type has a lexicon, which FastATP checks, and
+  beside it a few rules written in code: a text field is a JSON object, a
+  result's `isError` is the one its answer carries, a proposal finishes
+  with `calls` when and only when it proposes some, one name is one tool
+  in a request.
+- **Whose limit.** The Lexicon language's, which FastATP keeps. A lexicon
+  describes one field at a time. It cannot say two fields agree, or that
+  a list has no repeats, and its `knownValues` is a hint that any other
+  string still passes.
+- **Cost.** The published lexicon is not the whole contract. Someone
+  writing another peer that speaks these records has to read Geese's code
+  or its docs to learn the rest, and a record can be valid by its lexicon
+  and still refused.
+- **What it says.** FastATP's derive made the lexicon half free: the
+  struct is the schema, both ways, with no second definition to drift.
+  The rules half is the application's to write wherever it sits, and
+  Geese runs both on every read and every write through one trait, so no
+  peer acts on a record that passed only the first. Nothing to change in
+  FastATP: a schema language that could say all of this would no longer
+  be atproto's.
