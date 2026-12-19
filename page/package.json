@@ -1,0 +1,15 @@
+{
+  "name": "geese-page",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "The dashboard's page. Built to static files that the geese binary embeds; nothing here runs when Geese runs.",
+  "scripts": {
+    "build": "vite build"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "svelte": "5.61.1",
+    "vite": "8.4.4"
+  }
+}

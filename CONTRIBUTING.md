@@ -44,6 +44,26 @@ cargo install --locked --version 0.9.4 cargo-llvm-cov
 cargo install --locked --version 0.22.3 cargo-deny
 ```
 
+The dashboard's page is the one part that is not Rust. Its source is in
+`page/` (Svelte), and what it builds to is committed in
+`crates/geese/page/`, which the binary embeds: building or running Geese
+needs no Node. If you change the page, build it and commit both. CI
+builds it again and fails if the two differ.
+
+```bash
+cd page
+npm ci --ignore-scripts
+npm run build
+```
+
+To look at the page against a whole install, with the stand-in model and
+server and nothing else to set up, run this and open the address it
+prints. It runs until you stop it.
+
+```bash
+GEESE_PAGE_PORT=8080 cargo test -p geese --test peer -- --ignored --nocapture
+```
+
 `tests/tunnel/run.sh` and `tests/install/run.sh` need Docker with Compose
 and a Linux kernel with WireGuard (`sudo modprobe wireguard` loads it, if
 your machine has not); the second also needs `jq`. The first runs three

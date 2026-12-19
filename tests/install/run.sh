@@ -73,6 +73,12 @@ if compose exec -T concierge curl -sS --max-time 5 http://me:8080/api/state >/de
     exit 1
 fi
 
+# the page itself comes from the same peer, built into the binary
+if ! compose exec -T me curl -sS --max-time 10 http://127.0.0.1:8080/ | grep -q 'src="./app.js"'; then
+    echo "FAILED: the user's peer did not serve the page"
+    exit 1
+fi
+
 echo "3. nothing runs until the user signs rules, and then only with a signature"
 unruled=$(ask)
 reason=$(until_state "a call refused for want of rules" \
