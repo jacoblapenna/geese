@@ -279,5 +279,6 @@ check holds every copy to its original.
 - **What it says.** A small gap, and squarely in FastATP: Python's
   `list[Did]` says this in one line. The fix is on-philosophy (the
   derive covering more of the Lexicon language it already implements)
-  and is written up for FastATP as a todo. Until then the wrapper is
-  the honest form, because a list the lexicon cannot check is worse.
+  and is to be raised with FastATP; no public issue is open for it yet.
+  Until it lands the wrapper is the honest form, because a list the
+  lexicon cannot check is worse.
