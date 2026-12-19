@@ -13,6 +13,7 @@ pub mod archive;
 pub mod clock;
 pub mod concierge;
 pub mod custody;
+pub mod dashboard;
 pub mod host;
 pub mod identity;
 pub mod inference;

@@ -166,6 +166,19 @@ impl User {
         &self.archive
     }
 
+    /// The repo the user keeps for the concierge: the asks.
+    #[must_use]
+    pub(crate) fn asks(&self) -> &RepoHandle {
+        &self.asks
+    }
+
+    /// The repo the user keeps for the service of this name: its rules
+    /// and the approvals of its calls.
+    #[must_use]
+    pub(crate) fn control(&self, service: &str) -> Option<&RepoHandle> {
+        self.seats.get(service).map(|seat| &seat.control)
+    }
+
     /// The services added, by the operator's name for each.
     pub fn services(&self) -> impl Iterator<Item = &str> {
         self.seats.keys().map(String::as_str)
