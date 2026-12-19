@@ -13,6 +13,7 @@ pub mod clock;
 pub mod custody;
 pub mod identity;
 pub mod records;
+pub mod rules;
 
 /// The namespace of every record type Geese defines, in every install.
 ///

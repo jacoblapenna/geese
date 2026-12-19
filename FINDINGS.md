@@ -92,6 +92,34 @@ What the walk does not prove, said plainly:
   a walk that starts from a call cannot see a call that was removed.
   Workaround 4 is the answer to that: the user's peer keeps what it saw.
 
+### The answer starts at no, and a yes is a signed record
+
+**Built**, as the records and the decision (`geese::rules::decide`). The
+service peer that runs it comes next.
+
+What a service may do is a record the user signs: which tools run
+unasked, which need an approval each time, which never run, whose calls
+count, and how long the service may keep acting after the user was last
+seen. With no such record a service peer runs nothing. A tool the record
+does not name is never allowed: it is asked about or blocked, so a tool
+a server adds next month cannot run until the user has seen it.
+
+An approval is a record too, signed by the user's key, naming one call
+by address and hash. It cannot be replayed for another call, or stretched
+to cover that call with other arguments, because then the hash is
+another.
+
+Compare the usual agent: approval is a click in the agent's own window,
+enforced by the agent, the thing being supervised. Here the service's
+side checks the user's signature before it acts, and the model and the
+assistant between them hold no key that can make one. What an MCP server
+says about its own tools ("read-only") plays no part in the decision.
+
+Stopping a service is deleting a record, and so is letting it go stale:
+the user sets how long each service may act without them, and a user who
+stops showing up stops the service. No token has to be revoked anywhere
+for the assistant to lose its reach.
+
 ## Workarounds
 
 ### 1. Logging in to a service
