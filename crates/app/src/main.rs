@@ -30,6 +30,8 @@ const APP: &str = "geese";
 /// the app's own config `folder`. Never one that happens to be wherever
 /// the app was started from.
 fn config(named: Option<OsString>, folder: Option<PathBuf>) -> Result<PathBuf, String> {
+    // set to nothing is not set: there is no file with no name
+    let named = named.filter(|named| !named.is_empty());
     match (named, folder) {
         (Some(named), _) => Ok(named.into()),
         (None, Some(folder)) => Ok(folder.join("me.toml")),

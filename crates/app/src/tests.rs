@@ -207,8 +207,11 @@ fn the_config_is_the_one_named_or_the_apps_own_and_never_one_lying_about() {
     let folder = Some("/home/user/.config/geese".into());
     let config = crate::config(named, folder.clone()).unwrap();
     assert_eq!(config.to_str(), Some("/etc/geese/me.toml"));
-    let config = crate::config(None, folder).unwrap();
-    assert_eq!(config.to_str(), Some("/home/user/.config/geese/me.toml"));
+    // unset, or set to nothing
+    for named in [None, Some("".into())] {
+        let config = crate::config(named, folder.clone()).unwrap();
+        assert_eq!(config.to_str(), Some("/home/user/.config/geese/me.toml"));
+    }
     let nowhere = crate::config(None, None).unwrap_err();
     assert!(nowhere.contains("GEESE_CONFIG"), "{nowhere}");
 

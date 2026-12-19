@@ -58,10 +58,14 @@ const LOOK: Duration = Duration::from_millis(500);
 pub fn start(config: Result<PathBuf, String>, show: Show, told: UnboundedReceiver<Tell>) {
     let stopped = show.clone();
     let run = move || {
-        let why = match (config, tokio::runtime::Runtime::new()) {
-            (Ok(config), Ok(runtime)) => runtime.block_on(run(&config, &show, told)),
-            (Err(why), _) => why,
-            (_, Err(error)) => error.to_string(),
+        // a runtime is made only for a peer there is to run
+        let runtime = config.and_then(|config| {
+            let runtime = tokio::runtime::Runtime::new();
+            Ok((config, runtime.map_err(|error| error.to_string())?))
+        });
+        let why = match runtime {
+            Ok((config, runtime)) => runtime.block_on(run(&config, &show, told)),
+            Err(why) => why,
         };
         show(Shown::Phase(Phase::Stopped(why)));
     };
