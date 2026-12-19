@@ -83,7 +83,8 @@ cargo run -p geese -- id --state ./state/concierge
 That prints the peer's DID. The first run mints a key in the folder you
 named, and every later run with that folder is the same peer. Nothing was
 registered anywhere and nobody was asked: the peer's name is its public
-key. A new folder is a new peer.
+key. A new folder is a new peer. The folder holds the peer's key: git ignores
+any folder named `state`, so keep peers under one or outside the checkout.
 
 ## The name
 

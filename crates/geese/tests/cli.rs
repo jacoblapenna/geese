@@ -30,6 +30,7 @@ fn id_prints_the_same_did_every_time() {
     assert!(first.status.success(), "{}", text(&first.stderr));
     let did = text(&first.stdout).trim();
     assert!(did.starts_with("did:key:"), "{did}");
+    assert!(second.status.success(), "{}", text(&second.stderr));
     assert_eq!(text(&first.stdout), text(&second.stdout));
     // the DID alone, so a script can read it
     assert_eq!(text(&first.stdout).lines().count(), 1);

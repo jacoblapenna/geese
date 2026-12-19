@@ -8,7 +8,12 @@ mod brand;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // lossily, so an argument that is not UTF-8 gets the usage line and not
+    // a panic
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let done = match args.as_slice() {
         ["brand"] => brand::run(&brand::folder(), false),

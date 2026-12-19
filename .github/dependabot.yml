@@ -4,7 +4,7 @@ version: 2
 # and yanked first. Security updates ignore both and still arrive right away.
 #
 # Not covered by Dependabot, bumped by hand: the two cargo tools the workflow
-# installs (CARGO_LLVM_COV_VERSION and CARGO_DENY_VERSION in test.yml).
+# installs (their versions and hashes are in test.yml's `env`).
 updates:
   - package-ecosystem: cargo
     directory: /

@@ -1,5 +1,6 @@
 //! The `geese` command: every peer of an install, and the operator's tools.
 
+use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -46,7 +47,8 @@ async fn run(command: Command) -> Result<(), Box<dyn std::error::Error>> {
     match command {
         Command::Id { state } => {
             let identity = geese::identity::open(&state).await?;
-            println!("{}", identity.did());
+            // a closed stdout is an error to report, never a panic
+            writeln!(std::io::stdout(), "{}", identity.did())?;
         }
     }
     Ok(())

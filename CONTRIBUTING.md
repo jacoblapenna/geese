@@ -38,7 +38,8 @@ dependency checks need two tools, at the versions `.github/workflows/test.yml`
 names:
 
 ```bash
-cargo install --locked cargo-llvm-cov cargo-deny
+cargo install --locked --version 0.9.4 cargo-llvm-cov
+cargo install --locked --version 0.22.3 cargo-deny
 ```
 
 The Rust toolchain is pinned by `rust-toolchain.toml` and every crate by

@@ -49,9 +49,16 @@ service accepts, and a token the service issues and can take back. Every
 Geese peer skips all of it for every other Geese peer. Only the hop to an
 MCP server still needs it (see workaround 1).
 
-It also makes starting over cheap. Delete the state folder and the peer
-is gone; start again and a new one exists. Nothing has to be revoked
-anywhere, because every capability named the old key.
+It also makes starting over cheap. Delete the state folder and the key is
+destroyed with it; start again and a new peer exists, which no capability
+names, so it can do nothing until the user grants it something.
+
+Deleting the folder withdraws nothing by itself. A capability that named
+the old peer stays in the user's repo until the user deletes it, and
+anyone who kept a copy of the old key could still act under it. So a
+peer that is lost or may have been copied is cut off the way any peer is:
+the user deletes the capabilities that name it. Absence is revocation,
+and it is the user's repo that says so, never the peer's own folder.
 
 ## Workarounds
 
