@@ -103,8 +103,9 @@ nobody admitted gets no answer, and an evicted reader is cut off.
 tests/tunnel/run.sh
 ```
 
-It needs Docker with Compose and a Linux kernel with WireGuard, and
-removes everything it made when it is done.
+It needs Docker with Compose and a Linux kernel with WireGuard. The
+containers, their network and their volume are removed when it is done;
+the image it built stays in Docker.
 
 ## The name
 

@@ -32,6 +32,10 @@ type Failure = Box<dyn std::error::Error>;
 #[tokio::main]
 async fn main() -> Result<(), Failure> {
     let role = std::env::args().nth(1).unwrap_or_default();
+    // before anything is brought up: a mistyped role changes nothing
+    if !["host", "reader", "stranger"].contains(&role.as_str()) {
+        return Err(format!("{role:?} is not host, reader or stranger").into());
+    }
     let name = std::env::var("PEER_NAME")?;
     let shared = PathBuf::from(std::env::var("SHARED")?);
     let state = PathBuf::from(std::env::var("STATE")?);
@@ -42,8 +46,7 @@ async fn main() -> Result<(), Failure> {
 
     match role.as_str() {
         "host" => keep_a_desk(&host, &tunnel, &name, &shared).await,
-        "reader" | "stranger" => read_the_desk(&host, &tunnel, &name, &shared).await,
-        other => Err(format!("{other:?} is not host, reader or stranger").into()),
+        _ => read_the_desk(&host, &tunnel, &name, &shared).await,
     }
 }
 

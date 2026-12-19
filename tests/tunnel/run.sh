@@ -6,9 +6,11 @@
 #   tests/tunnel/run.sh
 #
 # Needs Docker with Compose, and a kernel with WireGuard (Linux 5.6 or
-# later; `sudo modprobe wireguard` if it is not loaded). Nothing is
-# changed on the machine itself: each container has an interface of its
-# own, and everything is removed at the end.
+# later; `sudo modprobe wireguard` if it is not loaded). Each container
+# has an interface of its own, and the containers, their network and
+# their volume are removed at the end. What stays on the machine is in
+# Docker: the image built here (geese-tunnel-test) and the base images
+# it pulled.
 set -eu
 cd "$(dirname "$0")"
 
@@ -24,6 +26,9 @@ finish() {
     exit "$status"
 }
 trap finish EXIT
+
+# the notes the reader has held, in order
+held() { said reader | grep -E '^HOLDS [0-9]+' | cut -d' ' -f2; }
 
 # wait until a peer has said a line matching a pattern
 until_said() {
@@ -44,8 +49,16 @@ compose up --build --detach
 
 echo "1. the reader, admitted, reads the desk through the tunnel"
 until_said reader '^HOLDS [0-9]+' 90
-first=$(said reader | grep -E '^HOLDS [0-9]+' | head -n 1 | cut -d' ' -f2)
-until_said reader "^HOLDS $((first + 2))\$" 30
+first=$(held | head -n 1)
+seconds=30
+until [ "$(held | tail -n 1)" -ge $((first + 2)) ]; do
+    seconds=$((seconds - 1))
+    if [ "$seconds" -le 0 ]; then
+        echo "FAILED: the reader did not keep up past note $first"
+        exit 1
+    fi
+    sleep 1
+done
 
 echo "2. the host listens on nothing outside the tunnel"
 until_said stranger '^LAN refused' 30
@@ -64,7 +77,7 @@ until_said host '^evicted the reader at [0-9]+' 30
 at=$(said host | grep -E '^evicted the reader at' | cut -d' ' -f5)
 until_said reader '^TROUBLE' 60
 sleep 8
-last=$(said reader | grep -E '^HOLDS [0-9]+' | tail -n 1 | cut -d' ' -f2)
+last=$(held | tail -n 1)
 if [ "$last" -gt "$at" ]; then
     echo "FAILED: the reader held note $last, written after it was evicted at $at"
     exit 1
@@ -73,8 +86,11 @@ if said reader | sed -n '/^TROUBLE/,$p' | grep -q '^HOLDS'; then
     echo "FAILED: the reader read again after it was cut off"
     exit 1
 fi
-if compose exec -T host wg show wg0 peers | grep -q .; then
-    echo "FAILED: the host's interface still has a peer"
+# asked first and looked at after, so that a `wg` that fails stops the
+# script and is never read as "no peers"
+peers=$(compose exec -T host wg show wg0 peers)
+if [ -n "$peers" ]; then
+    echo "FAILED: the host's interface still has a peer: $peers"
     exit 1
 fi
 

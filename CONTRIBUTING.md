@@ -44,8 +44,10 @@ cargo install --locked --version 0.22.3 cargo-deny
 ```
 
 `tests/tunnel/run.sh` needs Docker with Compose and a Linux kernel with
-WireGuard. It runs three peers in containers on a real tunnel and removes
-them when it is done; nothing on your machine is changed.
+WireGuard (`sudo modprobe wireguard` loads it, if your machine has not).
+It runs three peers in containers on a real tunnel, and removes the
+containers, their network and their volume when it is done. The image it
+built (`geese-tunnel-test`) and the base images it pulled stay in Docker.
 
 The Rust toolchain is pinned by `rust-toolchain.toml`, every crate by
 `Cargo.lock`, and the container images by digest in the `Dockerfile`. Geese depends on FastATP as released on crates.io, never on

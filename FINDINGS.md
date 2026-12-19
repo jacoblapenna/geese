@@ -144,9 +144,12 @@ because loopback is no tunnel), and in containers on a real WireGuard
 tunnel (`tests/tunnel/run.sh`, run in CI). There the kernel is what ties
 a request to a key. The admitted reader reads the desk. A third peer on
 the same network, with a tunnel of its own that nobody admitted, gets no
-answer at all. The host listens on nothing outside the tunnel. And an
-evicted reader is cut off at the note it had, with the host's interface
-left holding no peer.
+answer at all. The host listens on nothing outside the tunnel. And a
+reader evicted from the one desk it read is cut off at the note it had,
+with the host's interface left holding no peer. That last result has a
+condition: a reader that another desk on the same host still admits, or
+that the host itself reaches out to, keeps its tunnel, and a stream it
+had open with it (workaround 10).
 
 With MCP, the usual shape is one agent process holding every service's
 token, each good until someone remembers to revoke it at that service.
