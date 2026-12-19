@@ -33,9 +33,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use axum::Json;
 use axum::Router;
-use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
 use axum::http::{Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -676,18 +677,26 @@ async fn guard(State(hosts): State<Arc<[String; 3]>>, request: Request, next: Ne
     next.run(request).await
 }
 
-fn body(bytes: &Bytes) -> Result<Value, Refused> {
-    // no more than BODY_MAX bytes get this far: the router stops reading
-    // a longer request. Checked again here, where it is parsed
-    if bytes.len() <= BODY_MAX {
-        if bytes.is_empty() {
-            return Ok(Value::Null);
+/// What a request says, as JSON. The router reads and parses it, to its
+/// limit and no further, and what it refuses is answered as everything
+/// else here is: a status and `{ "error": ... }`.
+struct Said(Value);
+
+impl<S: Send + Sync> FromRequest<S> for Said {
+    type Rejection = Refused;
+
+    async fn from_request(request: Request, state: &S) -> Result<Said, Refused> {
+        match Json::<Value>::from_request(request, state).await {
+            Ok(Json(said)) => Ok(Said(said)),
+            Err(JsonRejection::JsonSyntaxError(error)) => {
+                Err(Refused::bad(format!("not JSON: {}", error.body_text())))
+            }
+            Err(refusal) if refusal.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                let why = "that is too much to ask";
+                Err(Refused::new(StatusCode::PAYLOAD_TOO_LARGE, why))
+            }
+            Err(refusal) => Err(Refused::new(refusal.status(), refusal.body_text())),
         }
-        let read = serde_json::from_slice(bytes);
-        read.map_err(|error| Refused::bad(format!("not JSON: {error}")))
-    } else {
-        let why = "that is too much to ask";
-        Err(Refused::new(StatusCode::PAYLOAD_TOO_LARGE, why))
     }
 }
 
@@ -695,8 +704,8 @@ async fn state(State(dashboard): State<Dashboard>) -> Answer {
     done(&dashboard.state().await)
 }
 
-async fn ask(State(dashboard): State<Dashboard>, bytes: Bytes) -> Answer {
-    dashboard.ask(&body(&bytes)?).await
+async fn ask(State(dashboard): State<Dashboard>, Said(said): Said) -> Answer {
+    dashboard.ask(&said).await
 }
 
 async fn take_back(State(dashboard): State<Dashboard>, Path(key): Path<String>) -> Answer {
@@ -706,9 +715,9 @@ async fn take_back(State(dashboard): State<Dashboard>, Path(key): Path<String>) 
 async fn set_rules(
     State(dashboard): State<Dashboard>,
     Path(name): Path<String>,
-    bytes: Bytes,
+    Said(said): Said,
 ) -> Answer {
-    dashboard.set_rules(&name, &body(&bytes)?).await
+    dashboard.set_rules(&name, &said).await
 }
 
 async fn drop_rules(State(dashboard): State<Dashboard>, Path(name): Path<String>) -> Answer {
@@ -718,13 +727,13 @@ async fn drop_rules(State(dashboard): State<Dashboard>, Path(name): Path<String>
 async fn approve(
     State(dashboard): State<Dashboard>,
     Path(name): Path<String>,
-    bytes: Bytes,
+    Said(said): Said,
 ) -> Answer {
-    dashboard.approve(&name, &body(&bytes)?).await
+    dashboard.approve(&name, &said).await
 }
 
-async fn trace(State(dashboard): State<Dashboard>, bytes: Bytes) -> Answer {
-    dashboard.trace(&body(&bytes)?).await
+async fn trace(State(dashboard): State<Dashboard>, Said(said): Said) -> Answer {
+    dashboard.trace(&said).await
 }
 
 /// A dashboard being served. Dropping it stops the listener.

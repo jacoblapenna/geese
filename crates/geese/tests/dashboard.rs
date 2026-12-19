@@ -342,14 +342,18 @@ async fn what_is_asked_wrongly_is_refused_and_says_why() {
     let send = async |body: String| {
         let request = client.post(format!("{base}/api/asks"));
         let request = request.header("content-type", "application/json; charset=utf-8");
-        request.body(body).send().await.unwrap().status().as_u16()
+        let response = request.body(body).send().await.unwrap();
+        let status = response.status().as_u16();
+        // refused as everything else is: in JSON, saying why
+        let why: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        (status, why["error"].as_str().unwrap().to_owned())
     };
-    assert_eq!(send("{".to_owned()).await, 400);
-    assert_eq!(send(String::new()).await, 400);
-    assert_eq!(
-        send(format!(r#"{{"words":"{}"}}"#, "a".repeat(300_000))).await,
-        413
-    );
+    let (status, why) = send("{".to_owned()).await;
+    assert_eq!(status, 400);
+    assert!(why.starts_with("not JSON"), "{why}");
+    assert_eq!(send(String::new()).await.0, 400);
+    let (status, why) = send(format!(r#"{{"words":"{}"}}"#, "a".repeat(300_000))).await;
+    assert_eq!((status, why.as_str()), (413, "that is too much to ask"));
 }
 
 #[tokio::test]
