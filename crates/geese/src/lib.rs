@@ -10,6 +10,7 @@
 //! service's token never leaves the one container that uses it.
 
 pub mod clock;
+pub mod concierge;
 pub mod custody;
 pub mod host;
 pub mod identity;

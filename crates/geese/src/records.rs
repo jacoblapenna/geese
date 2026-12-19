@@ -40,6 +40,8 @@ use fastatp::dagcbor::{self, Value};
 use fastatp::lexicon::{Lexicon, LexiconObject};
 use thiserror::Error;
 
+use crate::rules::Refusal;
+
 /// The most JSON one field carries, in UTF-8 bytes. A record is one block
 /// in a repo and a peer holds it in memory, so anything larger is not a
 /// record.
@@ -366,6 +368,28 @@ pub struct CarriedResult {
     pub is_error: bool,
 }
 
+/// A [`Refusal`] as a model is shown it: a call the model proposed that
+/// has no result, and why. Carried for the same reason a
+/// [`CarriedResult`] is, so a model can tell the user what was not done
+/// instead of guessing.
+#[derive(LexiconObject, Debug, Clone, PartialEq, Eq)]
+pub struct CarriedRefusal {
+    /// The service peer's refusal record.
+    pub refusal: Ref,
+    /// The call it answers.
+    pub call: Ref,
+    /// Which call of the proposal followed that was: the model's own id
+    /// for it.
+    #[lexicon(min_length = 1, max_length = 128)]
+    pub id: String,
+    /// The refusal record's reason, copied.
+    #[lexicon(min_length = 1, max_length = 64)]
+    pub reason: String,
+    /// The refusal record's detail, copied.
+    #[lexicon(max_graphemes = 1000)]
+    pub detail: String,
+}
+
 /// The concierge, in its own repo: a question for the model it thinks with.
 ///
 /// The first request of a piece of work carries the user's words and the
@@ -386,6 +410,9 @@ pub struct InferenceRequest {
     pub after: Option<Ref>,
     /// What came back for the calls of the proposal this follows.
     pub results: Vec<CarriedResult>,
+    /// The calls of the proposal this follows that have no result, and
+    /// why.
+    pub refusals: Vec<CarriedRefusal>,
     /// When the concierge asked.
     #[lexicon(rename = "createdAt", format = "datetime")]
     pub created_at: String,
@@ -405,8 +432,11 @@ impl Record for InferenceRequest {
         if let Some(after) = &self.after {
             after.names::<InferenceResult>("`after`")?;
         }
-        if !self.results.is_empty() && self.after.is_none() {
-            return Err("results answer a proposal's calls: name it in `after`".to_owned());
+        let carries = !(self.results.is_empty() && self.refusals.is_empty());
+        if carries && self.after.is_none() {
+            return Err(
+                "results and refusals answer a proposal's calls: name it in `after`".to_owned(),
+            );
         }
         let mut names = HashSet::new();
         for offered in &self.tools {
@@ -431,6 +461,17 @@ impl Record for InferenceRequest {
             if answered(&carried.answer, "a carried result's answer")? != carried.is_error {
                 return Err("a carried result's `isError` is not what its answer says".to_owned());
             }
+        }
+        for carried in &self.refusals {
+            // a call ends in a result or in a refusal, never both
+            if !answered_ids.insert(carried.id.as_str()) {
+                return Err(format!(
+                    "two carried answers are for the proposed call {:?}",
+                    carried.id
+                ));
+            }
+            carried.refusal.names::<Refusal>("a carried refusal")?;
+            carried.call.names::<Call>("a carried refusal's call")?;
         }
         Ok(())
     }

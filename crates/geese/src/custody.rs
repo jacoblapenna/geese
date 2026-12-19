@@ -41,6 +41,7 @@ use thiserror::Error;
 use crate::records::{
     Ask, Call, InferenceRequest, InferenceResult, Record, Ref, Tool, ToolResult, cid_of,
 };
+use crate::rules::Refusal;
 
 /// Verified records by address: the record's URI, then its CID and value.
 pub type Records = HashMap<String, (Cid, Value)>;
@@ -235,31 +236,50 @@ fn earlier(records: &Records, last: &InferenceRequest) -> Result<usize, Broken> 
                 )));
             }
         }
+        for carried in &request.refusals {
+            let refusal: Refusal = follow(
+                records,
+                &carried.refusal,
+                &format!("{step}: a carried refusal"),
+            )?;
+            if refusal.reason != carried.reason || refusal.detail != carried.detail {
+                return Err(Broken(format!(
+                    "{step}: the model was shown a refusal the service did not write"
+                )));
+            }
+            if refusal.call != carried.call {
+                return Err(Broken(format!(
+                    "{step}: a carried refusal is of another call than it is shown for"
+                )));
+            }
+        }
         let prior: InferenceRequest = follow(
             records,
             &before.request,
             &format!("{step}: the request before"),
         )?;
-        // each answer the model was shown is for a call it had proposed,
-        // held to the same checks as the call being traced
-        for carried in &request.results {
-            let answered: Call = follow(
-                records,
-                &carried.call,
-                &format!("{step}: a carried result's call"),
-            )?;
+        // each answer the model was shown, a result or a refusal, is for
+        // a call it had proposed, held to the same checks as the call
+        // being traced
+        let results = request.results.iter();
+        let results = results.map(|carried| (&carried.call, &carried.id, "result"));
+        let refusals = request.refusals.iter();
+        let refusals = refusals.map(|carried| (&carried.call, &carried.id, "refusal"));
+        for (call, id, kind) in results.chain(refusals) {
+            let answered: Call =
+                follow(records, call, &format!("{step}: a carried {kind}'s call"))?;
             if answered.proposal != after {
                 return Err(Broken(format!(
-                    "{step}: a carried result is not for a call of the proposal followed"
+                    "{step}: a carried {kind} is not for a call of the proposal followed"
                 )));
             }
             let named = format!("{step}: an answered call");
             check_call(records, &answered, &before, &prior, &named)?;
-            if answered.id != carried.id {
+            if &answered.id != id {
                 return Err(Broken(format!(
-                    "{step}: a result was shown to the model as the answer to {:?}, and it \
+                    "{step}: a {kind} was shown to the model as the answer to {id:?}, and it \
                      answers {:?}",
-                    carried.id, answered.id
+                    answered.id
                 )));
             }
         }

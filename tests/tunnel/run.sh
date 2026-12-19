@@ -72,17 +72,29 @@ if said stranger | grep -q '^HOLDS [0-9]'; then
 fi
 
 echo "4. evicted, the reader is cut off and holds what it had"
+# what the reader says from here on. It may have said TROUBLE once
+# already, at the start, before its tunnel was up
+before=$(said reader | wc -l)
+since() { said reader | tail -n +$((before + 1)); }
 compose exec -T host touch /shared/evict
 until_said host '^evicted the reader at [0-9]+' 30
 at=$(said host | grep -E '^evicted the reader at' | cut -d' ' -f5)
-until_said reader '^TROUBLE' 60
+seconds=60
+until since | grep -q '^TROUBLE'; do
+    seconds=$((seconds - 1))
+    if [ "$seconds" -le 0 ]; then
+        echo "FAILED: the reader never noticed it was cut off"
+        exit 1
+    fi
+    sleep 1
+done
 sleep 8
 last=$(held | tail -n 1)
 if [ "$last" -gt "$at" ]; then
     echo "FAILED: the reader held note $last, written after it was evicted at $at"
     exit 1
 fi
-if said reader | sed -n '/^TROUBLE/,$p' | grep -q '^HOLDS'; then
+if since | sed -n '/^TROUBLE/,$p' | grep -q '^HOLDS'; then
     echo "FAILED: the reader read again after it was cut off"
     exit 1
 fi
