@@ -17,8 +17,10 @@ fastatp = "0.5.1"
 serde_json = "1"
 clap = { version = "4.6", features = ["derive"] }
 thiserror = "2"
-tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "fs", "sync", "time"] }
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "fs", "net", "sync", "time"] }
 tempfile = "3.27"
+# The same axum FastATP builds its router with, plus what serving one needs.
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
 
 [workspace.lints.rust]
 # No unsafe code anywhere in Geese: `forbid` cannot be switched back on by an

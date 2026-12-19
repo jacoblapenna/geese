@@ -90,7 +90,9 @@ The rest of what is built is a library with tests, not yet reachable from
 the command line: the records and the walk from any tool call back to the
 words that asked for it, the user's rules and signed approvals, a peer's
 desks (a repo and key for each audience, with readers as signed records),
-and a verified copy of another peer's repo that recovers by itself.
+a verified copy of another peer's repo that recovers by itself, and the
+code that brings up a peer's WireGuard interface and serves its repos on
+the address inside it.
 [FINDINGS.md](FINDINGS.md) says what each of those showed.
 
 ## The name
