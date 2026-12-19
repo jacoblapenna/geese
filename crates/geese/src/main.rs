@@ -84,12 +84,12 @@ async fn serve(config: &std::path::Path) -> Box<dyn std::error::Error> {
         let host = Arc::new(Host::open(&config.state, tunnel.clone()).await?);
         let at = SocketAddr::new(tunnel.address().into(), config.tunnel.serve_port);
         let name = config.name.clone();
-        // before anything listens: opening the peer evicts every reader
-        // the config no longer explains
+        // before its repos are served: opening the peer evicts every
+        // reader the config no longer explains
         let peer = Peer::open(config, host.clone()).await?;
         let _serving = geese::serve::serve(&host, at).await?;
         say(&format!("{name} is {}, serving at {at}", host.did()));
-        let mut running = peer.start(&Tunnelled, Tempo::default(), say).await?;
+        let mut running = peer.start(Tunnelled, Tempo::default(), say).await?;
         Err::<(), Box<dyn std::error::Error>>(running.stopped().await.into())
     };
     match stopped.await {

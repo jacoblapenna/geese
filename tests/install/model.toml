@@ -3,7 +3,6 @@
 name = "model"
 role = "model"
 state = "/state"
-cards = "/cards"
 
 [tunnel]
 interface = "wg0"
@@ -11,8 +10,10 @@ port = 51820
 endpoint = "model:51820"
 serve_port = 2583
 
-[peers]
-user = "me"
+# its own page, where the user's peer is connected: on this container's
+# loopback
+[page]
+listen = "127.0.0.1:8101"
 
 # the stand-in that proposes the tool the user names: no model to download
 [model]

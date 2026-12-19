@@ -3,7 +3,6 @@
 name = "standin"
 role = "service"
 state = "/state"
-cards = "/cards"
 
 [tunnel]
 interface = "wg0"
@@ -11,8 +10,10 @@ port = 51820
 endpoint = "standin:51820"
 serve_port = 2583
 
-[peers]
-user = "me"
+# its own page, where the user's peer is connected: on this container's
+# loopback
+[page]
+listen = "127.0.0.1:8102"
 
 # the stand-in MCP server: harmless tools and no login
 [server]

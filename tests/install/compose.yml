@@ -1,6 +1,7 @@
 # A whole install on one network, for tests/install/run.sh: the user's
 # peer, which is the concierge too, a model peer and one service peer,
-# each run from its config file with `geese run`.
+# each run from its config file with `geese run`. They share nothing: no
+# volume, no file. Each is connected on its own page.
 name: geese-install-test
 
 x-peer: &peer
@@ -20,16 +21,12 @@ services:
   me:
     <<: *peer
     hostname: me
-    volumes: [cards:/cards, ./me.toml:/config.toml:ro]
+    volumes: [./me.toml:/config.toml:ro]
   model:
     <<: *peer
     hostname: model
-    volumes: [cards:/cards, ./model.toml:/config.toml:ro]
+    volumes: [./model.toml:/config.toml:ro]
   standin:
     <<: *peer
     hostname: standin
-    volumes: [cards:/cards, ./standin.toml:/config.toml:ro]
-
-volumes:
-  # what the peers tell one another: public facts only
-  cards: {}
+    volumes: [./standin.toml:/config.toml:ro]

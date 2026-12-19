@@ -59,7 +59,6 @@ use tokio::task::JoinHandle;
 use crate::clock;
 use crate::concierge::Work;
 use crate::inference::answer_text;
-use crate::login;
 use crate::records::{Ask, Call, InferenceRequest, InferenceResult, Record, Ref, Tool, ToolResult};
 use crate::rules::{Approval, MODE_ASK, Refusal, Rules, ToolRule};
 use crate::service::{STATUS_KEY, Status};
@@ -339,7 +338,7 @@ impl Seen {
                 // The address is the service's word: it is shown only
                 // when it is a page on this machine, never a link to
                 // wherever a service would like a key typed
-                "login": status.login.as_deref().filter(|link| login::is_page(link)),
+                "login": status.login.as_deref().filter(|link| crate::page::is_page(link)),
                 "needs": status.needs,
                 "createdAt": status.created_at,
             })
@@ -647,7 +646,7 @@ impl Dashboard {
     }
 
     /// The routes, for requests that say they are for `at`.
-    fn router(self, at: SocketAddr) -> Router {
+    pub(crate) fn router(self, at: SocketAddr) -> Router {
         let port = at.port();
         let hosts = [
             format!("127.0.0.1:{port}"),

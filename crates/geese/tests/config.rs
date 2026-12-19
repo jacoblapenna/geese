@@ -12,7 +12,6 @@ use geese::config::{Config, ConfigError, ModelConfig, Role};
 
 const HEAD: &str = r#"
 state = "/state"
-cards = "/cards"
 
 [tunnel]
 interface = "wg0"
@@ -37,6 +36,11 @@ const USER: &str = r#"
 model = "model"
 services = ["time", "fetch"]
 
+[pages]
+model = "http://127.0.0.1:8101/"
+time = "http://127.0.0.1:8102/"
+fetch = "http://127.0.0.1:8103/"
+
 [dashboard]
 listen = "127.0.0.1:8080"
 archive = "/archive"
@@ -47,7 +51,6 @@ fn the_users_peer_is_read_whole() {
     let config = Config::parse(&file("name = \"me\"\nrole = \"user\"", USER)).unwrap();
     assert_eq!(config.name, "me");
     assert_eq!(config.state.to_str(), Some("/state"));
-    assert_eq!(config.cards.to_str(), Some("/cards"));
     assert_eq!(config.tunnel.interface, "wg0");
     assert_eq!(config.tunnel.port, 51820);
     assert_eq!(config.tunnel.endpoint, "peer.example.com:51820");
@@ -55,11 +58,16 @@ fn the_users_peer_is_read_whole() {
     assert_eq!(config.role.name(), "user");
     assert_eq!(config.role.peers(), ["model", "time", "fetch"]);
     let Role::User {
-        listen, archive, ..
+        listen,
+        archive,
+        pages,
+        ..
     } = &config.role
     else {
         panic!("{:?}", config.role);
     };
+    assert_eq!(pages.len(), 3);
+    assert_eq!(pages["time"], "http://127.0.0.1:8102/");
     assert_eq!(listen.to_string(), "127.0.0.1:8080");
     assert_eq!(archive.to_str(), Some("/archive"));
 }
@@ -93,8 +101,8 @@ fn the_users_peer_is_the_concierge_and_has_limits_only_when_they_are_said() {
     let none = format!("{USER}\n[concierge]\nrounds = 0\n");
     assert!(refused(top, &none).contains("rounds as 0"));
     // no services at all is an install with nothing to call yet
-    let alone = "[peers]\nmodel = \"model\"\n\n[dashboard]\nlisten = \"127.0.0.1:8080\"\n\
-                 archive = \"/archive\"\n";
+    let alone = "[peers]\nmodel = \"model\"\n\n[pages]\nmodel = \"http://127.0.0.1:8101/\"\n\n\
+                 [dashboard]\nlisten = \"127.0.0.1:8080\"\narchive = \"/archive\"\n";
     assert_eq!(
         Config::parse(&file(top, alone)).unwrap().role.peers(),
         ["model"]
@@ -107,14 +115,15 @@ fn the_users_peer_is_the_concierge_and_has_limits_only_when_they_are_said() {
     let said = refused(top, &named);
     assert!(said.contains("concierge"), "{said}");
     // and its limits are the user's peer's to have
-    let peers = "[peers]\nuser = \"me\"\n\n[model]\nkind = \"rote\"\n[concierge]\nrounds = 4\n";
-    let said = refused("name = \"model\"\nrole = \"model\"", peers);
+    let limited = "[page]\nlisten = \"127.0.0.1:8101\"\n\n[model]\nkind = \"rote\"\n\
+                   [concierge]\nrounds = 4\n";
+    let said = refused("name = \"model\"\nrole = \"model\"", limited);
     assert!(said.contains("has a [concierge] table"), "{said}");
 }
 
 #[test]
 fn a_model_peer_names_its_model_and_nothing_is_assumed() {
-    let peers = "[peers]\nuser = \"me\"\n";
+    let peers = "[page]\nlisten = \"127.0.0.1:8101\"\n";
     let top = "name = \"model\"\nrole = \"model\"";
     let openai = format!(
         "{peers}\n[model]\nkind = \"openai\"\nendpoint = \"http://model.example.com/v1\"\n\
@@ -123,10 +132,12 @@ fn a_model_peer_names_its_model_and_nothing_is_assumed() {
     );
     let config = Config::parse(&file(top, &openai)).unwrap();
     assert_eq!(config.role.name(), "model");
-    assert_eq!(config.role.peers(), ["me"]);
-    let Role::Model { model, .. } = config.role else {
+    // it names no other peer: it learns of one when it is connected
+    assert!(config.role.peers().is_empty());
+    let Role::Model { model, page } = config.role else {
         panic!("not a model peer");
     };
+    assert_eq!(page.to_string(), "127.0.0.1:8101");
     assert_eq!(
         model,
         ModelConfig::OpenAi {
@@ -170,7 +181,7 @@ fn a_model_peer_names_its_model_and_nothing_is_assumed() {
 
 #[test]
 fn a_service_peer_names_its_server() {
-    let peers = "[peers]\nuser = \"me\"\n";
+    let peers = "[page]\nlisten = \"127.0.0.1:8090\"\n";
     let top = "name = \"time\"\nrole = \"service\"";
     let server = format!(
         "{peers}\n[server]\ncommand = [\"some-server\", \"--flag\"]\npatience_seconds = 5\n\
@@ -179,10 +190,11 @@ fn a_service_peer_names_its_server() {
     let written = server.clone();
     let config = Config::parse(&file(top, &server)).unwrap();
     assert_eq!(config.role.name(), "service");
-    assert_eq!(config.role.peers(), ["me"]);
-    let Role::Service { server, .. } = config.role else {
+    assert!(config.role.peers().is_empty());
+    let Role::Service { server, page, .. } = config.role else {
         panic!("not a service peer");
     };
+    assert_eq!(page.to_string(), "127.0.0.1:8090");
     assert_eq!(server.command, ["some-server", "--flag"]);
     assert_eq!(server.environment["ZONE"], "UTC");
     assert_eq!(server.patience, Some(Duration::from_secs(5)));
@@ -193,17 +205,17 @@ fn a_service_peer_names_its_server() {
     ));
 
     // a server that wants a credential: typed on the peer's own page
-    let login = format!(
-        "{written}\n[login]\nlisten = \"127.0.0.1:8090\"\nsecrets = [\"API_KEY\", \"ORG\"]\n"
-    );
+    let login = format!("{written}\n[login]\nsecrets = [\"API_KEY\", \"ORG\"]\n");
     let Role::Service {
-        login: Some(page), ..
+        login: Some(typed), ..
     } = Config::parse(&file(top, &login)).unwrap().role
     else {
-        panic!("no login page");
+        panic!("nothing to type");
     };
-    assert_eq!(page.listen.to_string(), "127.0.0.1:8090");
-    assert_eq!(page.secrets, ["API_KEY", "ORG"]);
+    assert_eq!(typed.secrets, ["API_KEY", "ORG"]);
+    // the page has one address, said once
+    let twice = login.replace("secrets =", "listen = \"127.0.0.1:8091\"\nsecrets =");
+    assert!(refused(top, &twice).contains("listen"));
     for (secrets, why) in [
         ("[]", "secrets as nothing"),
         ("[\"API-KEY\"]", "names \"API-KEY\" under [login] secrets"),
@@ -220,10 +232,7 @@ fn a_service_peer_names_its_server() {
     }
     // and only a service peer has one
     // a model's config, whole, with nothing wrong but the page
-    let model = format!(
-        "{peers}\n[model]\nkind = \"rote\"\n[login]\nlisten = \"127.0.0.1:8090\"\n\
-         secrets = [\"API_KEY\"]\n"
-    );
+    let model = format!("{peers}\n[model]\nkind = \"rote\"\n[login]\nsecrets = [\"API_KEY\"]\n");
     let said = refused("name = \"time\"\nrole = \"model\"", &model);
     assert!(said.contains("has a [login] table"), "{said}");
     assert!(said.contains("role = \"service\" reads"), "{said}");
@@ -248,34 +257,93 @@ fn what_a_role_needs_is_asked_for_by_name() {
     let no_page: String = USER.split("[dashboard]").next().unwrap().to_owned();
     assert!(refused(top, &no_page).contains("no [dashboard] table"));
 
+    let none = USER.replace("[peers]", "[others]");
+    assert!(refused(top, &none).contains("others"));
+    let unnamed: String = USER.split("[peers]").nth(1).unwrap().to_owned();
+    let unnamed = unnamed.split("[pages]").nth(1).unwrap();
+    let said = refused(top, &format!("[pages]{unnamed}"));
+    assert!(said.contains("no [peers] table"), "{said}");
+
+    // a model peer and a service peer are connected on a page of their
+    // own, and say where it listens
     let model = "name = \"model\"\nrole = \"model\"";
-    assert!(refused(model, "[model]\nkind = \"rote\"\n").contains("no user under [peers]"));
+    let said = refused(model, "[model]\nkind = \"rote\"\n");
+    assert!(
+        said.contains("no [page] table, and a model peer needs one"),
+        "{said}"
+    );
+    let service = "name = \"time\"\nrole = \"service\"";
+    let said = refused(service, "[server]\ncommand = [\"some-server\"]\n");
+    assert!(
+        said.contains("no [page] table, and a service peer needs one"),
+        "{said}"
+    );
+}
+
+#[test]
+fn every_peer_named_has_a_page_on_this_machine_and_no_other_has() {
+    let top = "name = \"me\"\nrole = \"user\"";
+    let without = USER.replace("fetch = \"http://127.0.0.1:8103/\"\n", "");
+    let said = refused(top, &without);
+    assert!(
+        said.contains("no page for \"fetch\" under [pages]"),
+        "{said}"
+    );
+    let none: String = USER.split("[pages]").next().unwrap().to_owned();
+    let none = format!("{none}[dashboard]\nlisten = \"127.0.0.1:8080\"\narchive = \"/a\"\n");
+    assert!(refused(top, &none).contains("no page for \"model\""));
+    let stray = USER.replace(
+        "[dashboard]",
+        "weather = \"http://127.0.0.1:8104/\"\n[dashboard]",
+    );
+    let said = refused(top, &stray);
+    assert!(said.contains("a page for \"weather\""), "{said}");
+    for page in [
+        "http://127.0.0.1:8102",
+        "https://127.0.0.1:8102/",
+        "http://time.example.com:8102/",
+        "http://192.0.2.1:8102/",
+        "http://127.0.0.1:8102/connect",
+        "127.0.0.1:8102",
+    ] {
+        let wrong = USER.replace("http://127.0.0.1:8102/", page);
+        let said = refused(top, &wrong);
+        assert!(
+            said.contains("gives the page of \"time\""),
+            "{page}: {said}"
+        );
+    }
 }
 
 #[test]
 fn a_table_or_a_peer_another_role_reads_is_refused() {
     // the user's tables on a model peer
     let top = "name = \"model\"\nrole = \"model\"";
-    let said = refused(top, &USER.replace("model = \"model\"", "user = \"me\""));
-    assert!(said.contains("[dashboard] table"), "{said}");
+    let said = refused(top, USER);
+    assert!(said.contains("[peers] table"), "{said}");
     assert!(said.contains("role = \"user\""), "{said}");
+    let page = "[page]\nlisten = \"127.0.0.1:8101\"\n";
+    let rote = "[model]\nkind = \"rote\"\n";
+    let dashboard = "[dashboard]\nlisten = \"127.0.0.1:8080\"\narchive = \"/archive\"\n";
+    let said = refused(top, &format!("{page}{rote}{dashboard}"));
+    assert!(said.contains("[dashboard] table"), "{said}");
+    let pages = "[pages]\nmodel = \"http://127.0.0.1:8101/\"\n";
+    let said = refused(top, &format!("{page}{rote}{pages}"));
+    assert!(said.contains("[pages] table"), "{said}");
 
+    // a model peer and a service peer name nobody
+    let service = "name = \"time\"\nrole = \"service\"";
+    let server = "[server]\ncommand = [\"some-server\"]\n";
+    let peers = "[peers]\nmodel = \"other\"\n";
+    assert!(refused(top, &format!("{peers}{page}{rote}")).contains("[peers] table"));
+    assert!(refused(service, &format!("{peers}{page}{server}")).contains("[peers] table"));
+    // and no peer is told the user's name
     let user = "name = \"me\"\nrole = \"user\"";
     let itself = USER.replace("[peers]", "[peers]\nuser = \"other\"");
-    assert!(refused(user, &itself).contains("names a user under [peers]"));
-
-    let peers = "[peers]\nuser = \"me\"\n";
-    let rote = "[model]\nkind = \"rote\"\n";
-    let model = "name = \"model\"\nrole = \"model\"";
-    for (extra, named) in [
-        ("model = \"other\"\n", "names a model under [peers]"),
-        ("services = [\"time\"]\n", "names services under [peers]"),
-    ] {
-        assert!(refused(model, &format!("{peers}{extra}{rote}")).contains(named));
-        let service = "name = \"time\"\nrole = \"service\"";
-        let server = "[server]\ncommand = [\"some-server\"]\n";
-        assert!(refused(service, &format!("{peers}{extra}{server}")).contains(named));
-    }
+    assert!(refused(user, &itself).contains("user"));
+    // the user's peer is opened at its dashboard's address
+    let said = refused(user, &format!("{USER}{page}"));
+    assert!(said.contains("has a [page] table"), "{said}");
 }
 
 #[test]
@@ -325,7 +393,7 @@ fn a_file_that_is_not_a_config_says_what_is_wrong() {
         Err(ConfigError::Parse(_))
     ));
     // nothing has a default: a file with no tunnel is no config
-    let said = Config::parse("name = \"me\"\nrole = \"user\"\nstate = \"/s\"\ncards = \"/c\"\n");
+    let said = Config::parse("name = \"me\"\nrole = \"user\"\nstate = \"/s\"\n");
     assert!(said.unwrap_err().to_string().contains("tunnel"));
 }
 

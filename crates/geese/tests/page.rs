@@ -1,5 +1,5 @@
-//! A service peer's own page: what is typed there, where it is kept,
-//! and who may type.
+//! A peer's own page: how it is connected there, what is typed there,
+//! where it is kept, and who may do either.
 
 #![allow(
     clippy::unwrap_used,
@@ -10,7 +10,25 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use geese::login::{LoginError, Secrets, Serving, is_page, is_secret_name, serve};
+use fastatp::authz::{MemoryWireGuard, WireGuardInterface};
+use geese::connect::{Connections, Hello, USER, query};
+use geese::page::{Accept, PageError, Secrets, Serving, is_page, is_secret_name, serve};
+
+async fn did() -> String {
+    let folder = tempfile::tempdir().unwrap();
+    let host = geese::host::Host::open(folder.path(), MemoryWireGuard::new()).await;
+    host.unwrap().did().to_owned()
+}
+
+async fn hello(endpoint: &str) -> Hello {
+    Hello {
+        did: did().await,
+        wg_public_key: MemoryWireGuard::new().public_key().unwrap(),
+        endpoint: endpoint.to_owned(),
+        serve_port: 2583,
+        repo: did().await,
+    }
+}
 
 fn names(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
@@ -47,8 +65,8 @@ fn a_secret_is_kept_for_its_owner_alone_and_only_under_a_name_asked_for() {
     // a name is a file's name: only one the config gave
     for name in ["OTHER", "../API_KEY", "", "API_KEY.new"] {
         let refused = secrets.set(name, "x").unwrap_err();
-        assert!(matches!(refused, LoginError::NotAsked(_)), "{refused}");
-        assert!(matches!(secrets.forget(name), Err(LoginError::NotAsked(_))));
+        assert!(matches!(refused, PageError::NotAsked(_)), "{refused}");
+        assert!(matches!(secrets.forget(name), Err(PageError::NotAsked(_))));
     }
     assert!(!folder.path().join("API_KEY").exists());
     for (value, why) in [
@@ -76,22 +94,19 @@ fn a_secret_is_kept_for_its_owner_alone_and_only_under_a_name_asked_for() {
     // what cannot be read or written is an error, never "nothing kept"
     std::fs::remove_file(folder.path().join("secrets/ORG")).unwrap();
     std::fs::create_dir(folder.path().join("secrets/ORG")).unwrap();
-    assert!(matches!(secrets.kept(), Err(LoginError::Disk { .. })));
-    assert!(matches!(secrets.missing(), Err(LoginError::Disk { .. })));
-    assert!(matches!(
-        secrets.forget("ORG"),
-        Err(LoginError::Disk { .. })
-    ));
+    assert!(matches!(secrets.kept(), Err(PageError::Disk { .. })));
+    assert!(matches!(secrets.missing(), Err(PageError::Disk { .. })));
+    assert!(matches!(secrets.forget("ORG"), Err(PageError::Disk { .. })));
     // and a write that fails leaves no key in a file beside its place
     assert!(matches!(
         secrets.set("ORG", "typed again"),
-        Err(LoginError::Disk { .. })
+        Err(PageError::Disk { .. })
     ));
     assert!(!folder.path().join("secrets/ORG.new").exists());
     std::fs::create_dir(folder.path().join("secrets/API_KEY.new")).unwrap();
     assert!(matches!(
         secrets.set("API_KEY", "x"),
-        Err(LoginError::Disk { .. })
+        Err(PageError::Disk { .. })
     ));
 }
 
@@ -110,7 +125,7 @@ fn a_secret_is_named_as_an_environment_variable_is() {
     let folder = tempfile::tempdir().unwrap();
     for name in ["../API_KEY", "a/b", "", "API_KEY.new"] {
         let refused = Secrets::open(folder.path(), &names(&["ORG", name])).unwrap_err();
-        assert!(matches!(refused, LoginError::Name(_)), "{refused}");
+        assert!(matches!(refused, PageError::Name(_)), "{refused}");
         assert!(refused.to_string().contains("cannot name a secret"));
     }
 }
@@ -145,6 +160,7 @@ fn only_a_page_on_this_machine_is_a_service_peers_page() {
 struct Page {
     serving: Serving,
     secrets: Secrets,
+    accept: Accept,
     client: reqwest::Client,
     _folder: tempfile::TempDir,
 }
@@ -154,7 +170,13 @@ impl Page {
         let folder = tempfile::tempdir().unwrap();
         let secrets = Secrets::open(folder.path(), &names(&["API_KEY", "ORG"])).unwrap();
         let at = "127.0.0.1:0".parse().unwrap();
-        let serving = serve("weather <b>", secrets.clone(), at).await.unwrap();
+        let accept = Accept {
+            connections: Connections::open(folder.path()),
+            hello: hello("weather.example.com:51820").await,
+        };
+        let typed = Some(secrets.clone());
+        let serving = serve("weather <b>", "service", accept.clone(), typed, at);
+        let serving = serving.await.unwrap();
         // a redirect is followed by the browser, and looked at here
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -163,6 +185,7 @@ impl Page {
         Page {
             serving,
             secrets,
+            accept,
             client,
             _folder: folder,
         }
@@ -309,7 +332,9 @@ async fn only_this_page_on_this_machine_may_type() {
     // machine's own it was told to listen on
     let aside = serve(
         "weather",
-        page.secrets.clone(),
+        "service",
+        page.accept.clone(),
+        Some(page.secrets.clone()),
         "127.0.0.2:0".parse().unwrap(),
     );
     let aside = aside.await.unwrap();
@@ -334,11 +359,12 @@ async fn only_this_page_on_this_machine_may_type() {
     assert!(other.text().await.unwrap().contains("another name"));
 
     // and it is served on loopback or not at all
-    let secrets = page.secrets.clone();
-    let refused = serve("weather", secrets.clone(), "192.0.2.1:0".parse().unwrap()).await;
-    assert!(matches!(refused, Err(LoginError::NotLoopback(_))));
-    let taken = serve("weather", secrets, page.serving.at()).await;
-    assert!(matches!(taken, Err(LoginError::Listen { .. })));
+    let accept = page.accept.clone();
+    let away = "192.0.2.1:0".parse().unwrap();
+    let refused = serve("weather", "service", accept.clone(), None, away).await;
+    assert!(matches!(refused, Err(PageError::NotLoopback(_))));
+    let taken = serve("weather", "service", accept, None, page.serving.at()).await;
+    assert!(matches!(taken, Err(PageError::Listen { .. })));
 }
 
 #[tokio::test]
@@ -352,4 +378,160 @@ async fn secrets_that_cannot_be_read_are_said_to_be_that() {
     assert_eq!(status, 500);
     assert!(said.contains("cannot be used"), "{said}");
     assert_eq!(page.post("/forget", "name=ORG").await.0, 500);
+}
+
+/// What a dashboard sends a browser here with.
+fn asking(user: &Hello, state: &str, back: &str) -> String {
+    let fields = user.fields();
+    let carried = fields.iter().map(|(name, value)| (*name, value.as_str()));
+    query(carried.chain([("state", state), ("return", back)]))
+}
+
+#[tokio::test]
+async fn a_peer_is_connected_by_the_button_on_its_own_page_and_by_nothing_else() {
+    let page = Page::new().await;
+    let kept = &page.accept.connections;
+    let (_, _, html) = page.get("/").await;
+    assert!(html.contains("Not connected"), "{html}");
+    assert!(html.contains(&page.accept.hello.did), "{html}");
+
+    let user = hello("me.example.com:51820").await;
+    let back = "http://127.0.0.1:8080/connected";
+    let sent = asking(&user, "abc123", back);
+
+    // being sent here shows who asks, and keeps nothing
+    let (status, headers, html) = page.get(&format!("/connect?{sent}")).await;
+    assert_eq!(status, 200, "{html}");
+    assert!(html.contains(&user.did), "{html}");
+    assert!(html.contains("me.example.com:51820"), "{html}");
+    assert!(html.contains("http://127.0.0.1:8080"), "{html}");
+    assert!(html.contains("do not connect"), "{html}");
+    let policy = headers["content-security-policy"].to_str().unwrap();
+    // the button's answer goes back to the dashboard, and nowhere else
+    assert!(
+        policy.contains("form-action 'self' http://127.0.0.1:8080;"),
+        "{policy}"
+    );
+    assert_eq!(kept.get(USER).unwrap(), None);
+
+    // the button is this page's own: no other page can press it
+    for origin in [None, Some("http://127.0.0.1:8080"), Some("null")] {
+        let (status, said) = page.post_from("/connect", &sent, origin).await;
+        assert_eq!(status, 403, "{origin:?}");
+        assert!(said.contains("own page"), "{said}");
+    }
+    assert_eq!(kept.get(USER).unwrap(), None);
+
+    // pressed, the peer is kept and the browser goes back with this
+    // peer's hello and the state it came with
+    let pressed = page
+        .client
+        .post(format!("{}/connect", page.origin()))
+        .header("origin", page.origin())
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(sent.clone());
+    let pressed = pressed.send().await.unwrap();
+    assert_eq!(pressed.status().as_u16(), 303);
+    let there = pressed.headers()["location"].to_str().unwrap().to_owned();
+    let own = page.accept.hello.fields();
+    let own = own.iter().map(|(name, value)| (*name, value.as_str()));
+    let carried = query(own.chain([("state", "abc123")]));
+    assert_eq!(there, format!("{back}?{carried}"));
+    assert_eq!(kept.get(USER).unwrap(), Some(user.clone()));
+    let (_, _, html) = page.get("/").await;
+    assert!(html.contains("<h2>Connected</h2>"), "{html}");
+    assert!(html.contains(&user.did), "{html}");
+
+    // the same peer may come again; another is refused until this one
+    // is disconnected here
+    assert_eq!(page.post("/connect", &sent).await.0, 303);
+    let other = hello("other.example.com:51820").await;
+    let (status, said) = page.post("/connect", &asking(&other, "s", back)).await;
+    assert_eq!(status, 409, "{said}");
+    assert!(said.contains("connected already"), "{said}");
+    assert_eq!(kept.get(USER).unwrap(), Some(user.clone()));
+
+    assert_eq!(page.post_from("/disconnect", "", None).await.0, 403);
+    assert_eq!(page.post("/disconnect", "").await.0, 303);
+    assert_eq!(kept.get(USER).unwrap(), None);
+    assert_eq!(page.post("/disconnect", "").await.0, 303);
+    let (status, _) = page.post("/connect", &asking(&other, "s", back)).await;
+    assert_eq!(status, 303);
+    assert_eq!(kept.get(USER).unwrap(), Some(other));
+}
+
+#[tokio::test]
+async fn a_page_connects_only_a_whole_hello_that_goes_back_to_this_machine() {
+    let page = Page::new().await;
+    let user = hello("me.example.com:51820").await;
+    let back = "http://127.0.0.1:8080/connected";
+    let broken = Hello {
+        serve_port: 0,
+        ..user.clone()
+    };
+    for (sent, why) in [
+        (asking(&broken, "abc", back), "port 0"),
+        (asking(&user, "", back), "no state"),
+        (asking(&user, "a b", back), "no state"),
+        (
+            asking(&user, "abc", "http://example.com/connected"),
+            "not a dashboard on this machine",
+        ),
+        (
+            asking(&user, "abc", "http://127.0.0.1:8080/elsewhere"),
+            "not a dashboard on this machine",
+        ),
+        ("did=x".to_owned(), "it has no"),
+    ] {
+        let (status, _, said) = page.get(&format!("/connect?{sent}")).await;
+        assert_eq!(status, 400, "{sent}: {said}");
+        assert!(said.contains(why), "{sent}: {said}");
+        let (status, said) = page.post("/connect", &sent).await;
+        assert_eq!(status, 400, "{sent}: {said}");
+    }
+    assert_eq!(page.post("/connect", "%").await.0, 400);
+    assert_eq!(page.accept.connections.get(USER).unwrap(), None);
+
+    // what is asked is shown as text, whatever it holds
+    let sly = Hello {
+        endpoint: "<script>x</script>:1".to_owned(),
+        ..user
+    };
+    let (status, _, html) = page
+        .get(&format!("/connect?{}", asking(&sly, "abc", back)))
+        .await;
+    assert_eq!(status, 200);
+    assert!(!html.contains("<script>"), "{html}");
+
+    // what is kept and cannot be read is said to be that
+    let file = page._folder.path().join("connected");
+    std::fs::create_dir_all(file.join("user.json")).unwrap();
+    let (status, _, said) = page.get("/").await;
+    assert_eq!(status, 500, "{said}");
+    assert_eq!(page.post("/disconnect", "").await.0, 500);
+}
+
+#[tokio::test]
+async fn a_page_with_nothing_to_type_keeps_nothing_typed() {
+    let folder = tempfile::tempdir().unwrap();
+    let accept = Accept {
+        connections: Connections::open(folder.path()),
+        hello: hello("model.example.com:51820").await,
+    };
+    let at = "127.0.0.1:0".parse().unwrap();
+    let serving = serve("thinker", "model", accept, None, at).await.unwrap();
+    let client = reqwest::Client::new();
+    let html = client.get(serving.page()).send().await.unwrap();
+    let html = html.text().await.unwrap();
+    assert!(html.contains("this model"), "{html}");
+    assert!(!html.contains("What its server needs"), "{html}");
+    for path in ["keep", "forget"] {
+        let typed = client
+            .post(format!("{}{path}", serving.page()))
+            .header("origin", serving.page().trim_end_matches('/'))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body("name=API_KEY&value=x");
+        assert_eq!(typed.send().await.unwrap().status().as_u16(), 400);
+    }
+    assert!(!folder.path().join("secrets").exists());
 }

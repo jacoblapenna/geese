@@ -1,7 +1,8 @@
 #!/bin/sh
 # A whole Geese install in containers, each peer run from a config file
-# with `geese run`, on real WireGuard tunnels. It does what a user does,
-# through the dashboard's interface on the user's peer: sign rules, ask,
+# with `geese run`, on real WireGuard tunnels. It does what a user does:
+# connect the model and the service on each one's own page, then,
+# through the dashboard's interface on the user's peer, sign rules, ask,
 # approve the call, read the answer, walk it back, then change the rules
 # and watch the service stop.
 #
@@ -9,7 +10,7 @@
 #
 # Needs Docker with Compose, jq, and a kernel with WireGuard (Linux 5.6
 # or later; `sudo modprobe wireguard` if it is not loaded). The
-# containers, their network and their volume are removed at the end.
+# containers and their network are removed at the end.
 # What stays on the machine is in Docker: the image built here
 # (geese-install-test) and the base images it pulled.
 set -eu
@@ -37,6 +38,45 @@ page() {
 }
 state() { page GET /api/state; }
 
+# what a browser would be sent on to, by a request made in one container
+moved() {
+    container=$1
+    shift
+    compose exec -T "$container" curl -sS --max-time 10 -o /dev/null -w '%{redirect_url}' "$@"
+}
+
+# connect a peer as a user does: press Connect at the user's peer's
+# front door, press the button on the peer's own page, and come back.
+# Each page is on its own container's loopback, so each step is taken
+# in the container that serves it.
+connect() {
+    name=$1
+    there=$(moved me "http://127.0.0.1:8080/connect/$name")
+    own=${there%%/connect\?*}
+    sent=${there#*/connect\?}
+    if ! compose exec -T "$name" curl -sS --max-time 10 "$there" | grep -q 'asks to connect'; then
+        echo "FAILED: the page of $name did not ask before connecting (sent to: $there)"
+        exit 1
+    fi
+    # sent here, and no button pressed: nothing is connected
+    if compose exec -T "$name" test -e /state/connected/user.json >/dev/null 2>&1; then
+        echo "FAILED: $name was connected without its button"
+        exit 1
+    fi
+    back=$(moved "$name" -H "origin: $own" --data "$sent" "$own/connect")
+    case $back in
+    http://127.0.0.1:8080/connected\?*) ;;
+    *)
+        echo "FAILED: the page of $name sent the browser to: $back"
+        exit 1
+        ;;
+    esac
+    if [ "$(moved me "$back")" != http://127.0.0.1:8080/ ]; then
+        echo "FAILED: the user's peer did not take the hello of $name"
+        exit 1
+    fi
+}
+
 # wait until the state, put through a jq filter, is something
 until_state() {
     what=$1 filter=$2 seconds=$3
@@ -63,7 +103,31 @@ ask() {
 compose down --volumes --remove-orphans >/dev/null 2>&1 || true
 compose up --build --detach
 
-echo "1. three peers, started from three config files, find one another"
+echo "1. three peers, started from three config files, share nothing until each is connected"
+seconds=180
+until compose exec -T me curl -sS --max-time 5 http://127.0.0.1:8080/connect 2>/dev/null | grep -q 'Not connected yet' \
+    && compose exec -T model curl -sS --max-time 5 http://127.0.0.1:8101/ 2>/dev/null | grep -q 'Not connected' \
+    && compose exec -T standin curl -sS --max-time 5 http://127.0.0.1:8102/ 2>/dev/null | grep -q 'Not connected'; do
+    seconds=$((seconds - 1))
+    if [ "$seconds" -le 0 ]; then
+        echo "FAILED: the peers' own pages never answered"
+        exit 1
+    fi
+    sleep 1
+done
+# no dashboard yet, and no peer's folder holds anything of another's
+if [ "$(compose exec -T me curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/api/state)" != 503 ]; then
+    echo "FAILED: the dashboard answered before anything was connected"
+    exit 1
+fi
+connect model
+connect standin
+# a service knows of the user's peer and of nothing else
+kept=$(compose exec -T standin ls /state/connected | tr '\n' ' ')
+if [ "$kept" != "user.json " ]; then
+    echo "FAILED: the service peer keeps: $kept"
+    exit 1
+fi
 until_state "the service's tools" \
     '.services[0] | select(.name == "standin" and (.tools | length) == 6) | .did' 180 >/dev/null
 
