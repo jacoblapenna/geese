@@ -147,6 +147,62 @@ fn a_call_that_waits_is_answered_by_its_exact_address_and_hash() {
 }
 
 #[test]
+fn what_a_service_may_do_is_said_tool_by_tool_and_a_call_is_walked_back() {
+    let (mut window, mut told) = window(model::sample());
+    assert!(window.find("service-clock").is_none());
+    press(&mut window, "tab-services");
+    assert!(window.find("ask-b").is_none());
+    // the second tool the service offers, by its place
+    press(&mut window, "mode-clock-1-allow");
+    let rule = Tell::Rule {
+        service: "clock".to_owned(),
+        tool: "set_alarm".to_owned(),
+        mode: "allow".to_owned(),
+    };
+    assert_eq!(told.try_recv().unwrap(), rule);
+
+    press(&mut window, "tab-asks");
+    let (call, walk) = model::sample_walk();
+    press(&mut window, "walk-b-bafyWaits-bafyWaits");
+    assert_eq!(told.try_recv().unwrap(), Tell::Walk(call.clone()));
+    assert!(window.find("walked-b-bafyWaits-bafyWaits").is_none());
+    window.state.show(Shown::Walked(call, walk));
+    window.invalidate();
+    window.frame(1.0 / 60.0);
+    assert!(window.find("walked-b-bafyWaits-bafyWaits").is_some());
+    assert!(window.find("walked-a-bafyDone-bafyDone").is_none());
+    // pressed again, the way back is put away and the peer is not asked
+    press(&mut window, "walk-b-bafyWaits-bafyWaits");
+    assert!(window.find("walked-b-bafyWaits-bafyWaits").is_none());
+    assert!(told.try_recv().is_err());
+}
+
+#[test]
+fn one_tool_is_ruled_and_every_other_is_signed_as_it_stood() {
+    let state = serde_json::json!({ "services": [{
+        "name": "clock",
+        "did": "did:key:zClock",
+        "rules": { "otherwise": "block" },
+        "tools": [{ "name": "now", "mode": "ask" }, { "name": "set", "mode": "block" }],
+    }] });
+    let rules = work::ruled(&state, "clock", "set", "allow".to_owned()).unwrap();
+    let modes: Vec<_> = rules.tools.iter().map(|rule| rule.mode.as_str()).collect();
+    assert_eq!(
+        (rules.service.as_str(), modes),
+        ("did:key:zClock", vec!["ask", "allow"])
+    );
+    assert_eq!(rules.otherwise, "block");
+    // a service with no rules yet asks about a tool it offers later
+    let mut unruled = state.clone();
+    unruled["services"][0]["rules"] = serde_json::Value::Null;
+    let rules = work::ruled(&unruled, "clock", "now", "block".to_owned()).unwrap();
+    assert_eq!(rules.otherwise, "ask");
+    for (service, tool) in [("clock", "wind"), ("radio", "now")] {
+        assert!(work::ruled(&state, service, tool, "ask".to_owned()).is_err());
+    }
+}
+
+#[test]
 fn what_could_not_be_done_is_said_until_something_can() {
     let (mut window, told) = window(model::sample());
     assert!(window.find("refused").is_none());
@@ -315,18 +371,20 @@ async fn the_app_runs_against_peers_in_containers() {
     connect(&door, "model").await;
     connect(&door, "standin").await;
     // the service's tools were read through the tunnel
-    look(&mut showing, "the service", &|look| {
-        !look.services.is_empty()
-    })
-    .await;
+    let read = |look: &Look| {
+        look.services
+            .first()
+            .is_some_and(|seen| !seen.tools.is_empty())
+    };
+    look(&mut showing, "the service's tools", &read).await;
 
-    // rules are not yet signed in the window: they are put at the door
-    let rules = r#"{"tools": [{"name": "echo", "mode": "ask"}], "otherwise": "block"}"#;
-    let put = reqwest::Client::new()
-        .put(format!("http://{door}/api/services/standin/rules"))
-        .header("content-type", "application/json")
-        .body(rules);
-    assert!(put.send().await.unwrap().status().is_success());
+    // nothing may run until the user says so: the tool is asked about
+    let rule = |mode: &str| Tell::Rule {
+        service: "standin".to_owned(),
+        tool: "echo".to_owned(),
+        mode: mode.to_owned(),
+    };
+    tell.send(rule("ask")).unwrap();
 
     // a call made before the service has read the rules is refused, so
     // ask until one waits for the user
@@ -335,6 +393,7 @@ async fn the_app_runs_against_peers_in_containers() {
     let call = loop {
         tell.send(Tell::Ask(words.to_owned())).unwrap();
         asked += 1;
+        assert!(asked < 30, "no call ever waited for the user");
         let settled = |look: &Look| {
             let calls = &look
                 .asks
@@ -355,6 +414,7 @@ async fn the_app_runs_against_peers_in_containers() {
         (call.service.as_str(), call.tool.as_str()),
         ("standin", "echo")
     );
+    let walked = call.call.clone();
     let decide = Tell::Decide {
         service: call.service,
         call: call.call,
@@ -363,6 +423,39 @@ async fn the_app_runs_against_peers_in_containers() {
     tell.send(decide).unwrap();
     let answered = |look: &Look| look.asks[0].answer.as_deref() == Some("The tool said: honk");
     look(&mut showing, "the answer", &answered).await;
+
+    // the call walks back to the words typed, each step signed by a peer
+    tell.send(Tell::Walk(walked.clone())).unwrap();
+    let found = |said: &Shown| matches!(said, Shown::Walked(..));
+    let Shown::Walked(call, walk) = until(&mut showing, "the way back", &found).await else {
+        unreachable!()
+    };
+    assert_eq!(call, walked);
+    assert_eq!((walk.steps.len(), walk.steps[0].says.as_str()), (5, words));
+    assert!(
+        walk.steps
+            .iter()
+            .all(|step| step.by.starts_with("did:key:"))
+    );
+
+    // the user blocks the tool, and the service stops running it
+    tell.send(rule("block")).unwrap();
+    let blocked = |look: &Look| {
+        look.services[0]
+            .tools
+            .iter()
+            .any(|tool| tool.mode == "block")
+    };
+    look(&mut showing, "the tool to show as blocked", &blocked).await;
+    tell.send(Tell::Ask(words.to_owned())).unwrap();
+    let refused = |look: &Look| {
+        let refusal = look.asks[0]
+            .calls
+            .first()
+            .and_then(|call| call.refusal.as_ref());
+        look.asks.len() == asked + 1 && refusal.is_some_and(|refusal| refusal.reason == "blocked")
+    };
+    look(&mut showing, "the call to be refused", &refused).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

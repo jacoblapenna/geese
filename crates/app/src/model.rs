@@ -110,6 +110,38 @@ pub struct Service {
     pub name: String,
     /// What is wrong with reading it, if anything is.
     pub trouble: Option<String>,
+    /// The tools it offers, each with what the user's rules say of it.
+    #[serde(default)]
+    pub tools: Vec<Tool>,
+}
+
+/// A tool a service offers.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Tool {
+    /// The service's name for it.
+    pub name: String,
+    /// What the service says it does.
+    pub description: Option<String>,
+    /// What the rules say of a call to it: `allow`, `ask` or `block`.
+    pub mode: String,
+}
+
+/// A call walked back to the words it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Walk {
+    /// Each record on the way, from the user's words to the call.
+    pub steps: Vec<Step>,
+}
+
+/// One record on the way from the words to a call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    /// What the record is, in a few words.
+    pub what: &'static str,
+    /// The DID of the peer that signed it.
+    pub by: String,
+    /// What it says.
+    pub says: String,
 }
 
 impl Look {
@@ -127,6 +159,25 @@ impl Look {
     pub fn read(state: &Value) -> Result<Look, String> {
         Look::deserialize(state).map_err(|error| error.to_string())
     }
+}
+
+/// The call that waits in [`sample`], and a way back from it.
+pub fn sample_walk() -> (Named, Walk) {
+    let call = Named {
+        uri: "at://did:key:zUser/com.example.call/bafyWaits".to_owned(),
+        cid: "bafyWaits".to_owned(),
+    };
+    let step = |what, by: &str, says: &str| Step {
+        what,
+        by: format!("did:key:z{by}"),
+        says: says.to_owned(),
+    };
+    let steps = vec![
+        step("You asked", "User", "What time is it in Auckland?"),
+        step("The model proposed", "Model", "current_time"),
+        step("The concierge wrote the call", "User", "current_time {}"),
+    ];
+    (call, Walk { steps })
 }
 
 /// A peer with something of everything in it, for a picture of the
@@ -161,7 +212,14 @@ pub fn sample() -> Phase {
             ask("b", "What time is it in Auckland?", "working", None, waiting),
             ask("a", "And an hour ago?", "done", Some("It was 09:41 on Saturday."), done),
         ],
-        "services": [{ "name": "clock", "trouble": null }],
+        "services": [{
+            "name": "clock",
+            "trouble": null,
+            "tools": [
+                { "name": "current_time", "description": "The time in a timezone.", "mode": "ask" },
+                { "name": "set_alarm", "description": null, "mode": "block" },
+            ],
+        }],
     });
     match Look::read(&look) {
         Ok(look) => Phase::Running(look),
