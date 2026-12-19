@@ -121,6 +121,8 @@ async fn a_hello_is_whole_or_it_is_refused() {
     assert_eq!(waits.endpoint, None);
     assert_eq!(waits.fields()[2], ("endpoint", String::new()));
     assert!(!serde_json::to_string(&waits).unwrap().contains("endpoint"));
+    fields.remove("endpoint");
+    assert_eq!(Hello::from_fields(&fields).unwrap(), waits);
 
     for missing in ["did", "wgPublicKey", "servePort", "repo"] {
         let mut fields = read.clone();
@@ -176,6 +178,14 @@ async fn a_connection_is_kept_and_held_to() {
             .count(),
         1
     );
+
+    // only the user's peer may give no address to be sent to
+    let mut waits = moved.clone();
+    waits.endpoint = None;
+    let said = kept.keep("time", &waits).unwrap_err().to_string();
+    assert!(said.contains("only the user's peer may"), "{said}");
+    assert!(kept.keep(geese::connect::USER, &waits).unwrap());
+    assert!(kept.forget(geese::connect::USER).unwrap());
 
     // another peer under the same name is refused until this one is forgotten
     let other = hello().await;

@@ -29,11 +29,12 @@ trap finish EXIT
 compose down --volumes --remove-orphans >/dev/null 2>&1 || true
 compose up --build --detach
 
-seconds=180
+# a page that takes a connection and says nothing is waited on for as
+# long as curl waits, so the limit is a time and not a count
+last=$(($(date +%s) + 180))
 until curl -sS --max-time 5 http://127.0.0.1:18101/ 2>/dev/null | grep -q 'Not connected' \
     && curl -sS --max-time 5 http://127.0.0.1:18102/ 2>/dev/null | grep -q 'Not connected'; do
-    seconds=$((seconds - 1))
-    if [ "$seconds" -le 0 ]; then
+    if [ "$(date +%s)" -ge "$last" ]; then
         echo "FAILED: the peers' own pages never answered on this machine"
         exit 1
     fi

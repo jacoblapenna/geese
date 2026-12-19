@@ -148,6 +148,31 @@ async fn reaching_a_peer_admits_its_key_for_its_own_address_and_says_where_it_is
 }
 
 #[tokio::test]
+async fn a_peer_that_no_longer_gives_an_address_is_no_longer_sent_to() {
+    let state = tempfile::tempdir().unwrap();
+    let (machine, run) = machine();
+    let tunnel = Tunnel::up_with(state.path(), "wg0", 51820, run).unwrap();
+    let host = Host::open(state.path(), tunnel).await.unwrap();
+    let other = key();
+    host.reach(&other, "concierge.example:51820").await.unwrap();
+
+    // it stays admitted, and where it was is forgotten with the key
+    let address = host.reach(&other, None).await.unwrap();
+    let ran = ran(&machine);
+    assert_eq!(
+        ran[ran.len() - 2],
+        format!("wg set wg0 peer {other} remove")
+    );
+    assert_eq!(
+        machine.lock().unwrap().peers[&other],
+        format!("{address}/128")
+    );
+    // and one that never gave an address is admitted and nothing more
+    host.reach(&key(), None).await.unwrap();
+    assert_eq!(machine.lock().unwrap().endpoints.len(), 1);
+}
+
+#[tokio::test]
 async fn a_peer_is_not_reached_by_something_that_is_no_key_or_no_place() {
     let state = tempfile::tempdir().unwrap();
     let (machine, run) = machine();

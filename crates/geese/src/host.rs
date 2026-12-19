@@ -191,12 +191,15 @@ impl Host {
     }
 
     /// Reach out to the peer whose interface has the key
-    /// `wg_public_key`, at `endpoint` (`host:port`, the operator's to
-    /// name): put the key on the interface for that peer's own address
-    /// and say where to send to. Answers with that peer's address inside
-    /// the tunnel. The other peer has to have admitted this one's key,
-    /// or it answers nothing. A peer that gave no endpoint is not sent
-    /// to until it has sent first.
+    /// `wg_public_key`: put the key on the interface for that peer's own
+    /// address and, if it gave an `endpoint` (`host:port`, the
+    /// operator's to name), say where to send to. Answers with that
+    /// peer's address inside the tunnel. The other peer has to have
+    /// admitted this one's key, or it answers nothing.
+    ///
+    /// A peer that gave no endpoint is not sent to until it has sent
+    /// first. If it was reached at one before, that one is forgotten
+    /// with it: the key is taken off the interface and put back.
     ///
     /// The key then stays on the interface whatever the desks say:
     /// evicting that peer as a reader leaves this peer's own way to it
@@ -206,8 +209,8 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// When the key is not a WireGuard key, the endpoint is not
-    /// `host:port`, or the interface refuses. A peer that was not on the
+    /// When the key is not a WireGuard key, an endpoint is given that
+    /// is not `host:port`, or the interface refuses. A peer that was not on the
     /// interface before is not left on it.
     pub async fn reach<'a>(
         &self,
@@ -222,6 +225,10 @@ impl Host {
         // sees the key on it before it is known to be reached
         let _one_at_a_time = self.admitting.lock().await;
         let was_there = self.interface.peers()?.contains_key(wg_public_key);
+        let sent_to = self.reached().get(wg_public_key).cloned().flatten();
+        if endpoint.is_none() && sent_to.is_some() {
+            self.interface.remove_peer(wg_public_key)?;
+        }
         self.interface.add_peer(wg_public_key, &allowed_ips)?;
         let told = endpoint.map_or(Ok(()), |at| self.interface.set_endpoint(wg_public_key, at));
         if let Err(refused) = told {

@@ -16,7 +16,8 @@
 //! the interface, the ports, the address other peers send to, a model's
 //! endpoint, a server's command line: each is the operator's to say,
 //! and a file that leaves one out is refused with the name of what is
-//! missing.
+//! missing. One thing may be left out, and only by the user's peer: the
+//! address other peers send to, when nothing can send to it first.
 //!
 //! ```toml
 //! name = "me"
@@ -345,11 +346,9 @@ impl Config {
         }
         match &file.tunnel.endpoint {
             Some(endpoint) => {
-                let port = endpoint
-                    .rsplit_once(':')
-                    .map(|(host, port)| (host, port.parse::<u16>()));
-                // a port of 0 is no port another peer can send to
-                if !matches!(port, Some((host, Ok(1..))) if !host.is_empty()) {
+                // held to what a hello is, so that one this peer hands over is
+                // never refused for its address
+                if !crate::connect::is_endpoint(endpoint) {
                     return Err(says(format!(
                         "gives [tunnel] endpoint as {endpoint:?}: it is host:port, where other \
                          peers send to"

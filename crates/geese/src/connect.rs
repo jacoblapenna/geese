@@ -334,7 +334,9 @@ impl Connections {
     ///
     /// A peer connected under that name already is held to: the same
     /// DID and tunnel key again may say a new address or a new repo,
-    /// and another DID or key is refused.
+    /// and another DID or key is refused. Only the user's peer, kept
+    /// as [`USER`], may give no endpoint: it sends first, and a peer it
+    /// could not send to would never be met.
     ///
     /// # Errors
     ///
@@ -343,6 +345,10 @@ impl Connections {
     /// cannot be written.
     pub fn keep(&self, name: &str, hello: &Hello) -> Result<bool, ConnectError> {
         let hello = hello.clone().checked()?;
+        if name != USER && hello.endpoint.is_none() {
+            let why = "it gives no address to be sent to, and only the user's peer may";
+            return Err(ConnectError::NotAHello(why.to_owned()));
+        }
         let path = self.file(name)?;
         let _writing = self.writing();
         if let Some(held) = self.get(name)? {
