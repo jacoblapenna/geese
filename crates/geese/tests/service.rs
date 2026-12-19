@@ -398,6 +398,15 @@ fn notes(state: &Path) -> usize {
     }
 }
 
+/// Wait until no note of a running call is left. A note goes after the
+/// answer it guards is written, so it can outlive the answer by a moment.
+async fn no_notes(state: &Path) {
+    wait_for("the notes to be gone", async || {
+        (notes(state) == 0).then_some(())
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn the_servers_tools_appear_as_records_in_its_own_words() {
     let cast = Cast::new().await;
@@ -439,7 +448,7 @@ async fn an_allowed_call_is_run_and_ends_in_a_result() {
     assert!(failed.is_error);
     assert!(said(&failed).contains("always fails"));
     // nothing is left on disk of a call that is over
-    assert_eq!(notes(&cast.state()), 0);
+    no_notes(&cast.state()).await;
     // and the status names the state of the user's repo it decided from
     let rev = cast.control.repo().await.rev().to_owned();
     cast.status(|status| status.user_rev.as_deref() == Some(&rev))
@@ -719,7 +728,7 @@ async fn a_server_that_refuses_a_call_is_a_refusal_and_the_work_goes_on() {
 
     let fine = cast.call("read", json!({ "n": 3 })).await;
     cast.answer(&fine).await.result();
-    assert_eq!(notes(&cast.state()), 0);
+    no_notes(&cast.state()).await;
 }
 
 #[tokio::test]
@@ -739,7 +748,7 @@ async fn a_server_that_dies_under_a_call_ends_the_call_and_the_service_peer() {
         ServiceError::Server(McpError::Stopped { .. })
     ));
     assert!(stopped.to_string().contains("the service's server"));
-    assert_eq!(notes(&cast.state()), 0);
+    no_notes(&cast.state()).await;
 }
 
 #[tokio::test]
@@ -768,9 +777,9 @@ async fn a_call_cut_off_by_a_restart_is_refused_and_never_run_again() {
     assert!(refusal.detail.contains("not known whether it ran"));
     let later = cast.call("send", json!({ "to": "bob" })).await;
     cast.answer(&later).await.result();
+    no_notes(&cast.state()).await;
     let calls = script.calls.lock().unwrap();
     assert_eq!(*calls, [("send".to_owned(), json!({ "to": "bob" }))]);
-    assert_eq!(notes(&cast.state()), 0);
 }
 
 #[tokio::test]

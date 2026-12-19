@@ -29,6 +29,15 @@
 //!   A model that fails, or says something that cannot be a proposal,
 //!   ends the request in a result whose `finish` is `error` and whose
 //!   `error` says why. The concierge is never left waiting.
+//!   A request the concierge takes back while the model is thinking
+//!   gets no proposal, if this peer has read the withdrawal by the
+//!   time the model is done. It may not have: the request is in the
+//!   concierge's repo and the proposal in this one, and no check spans
+//!   two repos. So a proposal can outlive its request by a moment. It
+//!   names the request by address and hash, and whoever reads it holds
+//!   it to a request they still hold, as the concierge and
+//!   [`crate::custody`] do; a proposal for a request that is gone names
+//!   nothing and runs nothing.
 //! - **It keeps the model replaceable.** Everything here speaks to a
 //!   [`Model`], and there are two: [`OpenAi`], for any endpoint that
 //!   speaks the chat completions protocol (a local model served by
@@ -67,7 +76,10 @@ const ROUNDS_MAX: usize = 64;
 /// The most a model endpoint's answer may be, in bytes.
 const ANSWER_MAX: usize = 8 * 1024 * 1024;
 
-/// The most a model's name is, in characters.
+/// The most a model's name is, in characters. A proposal holds the name
+/// to 200 graphemes, and a character is at least one, so a name that
+/// passes here always fits; this is the stricter of the two on purpose,
+/// to count the way an operator would.
 const MODEL_NAME_MAX: usize = 200;
 
 /// The most an `error` says, in characters.
@@ -294,7 +306,10 @@ impl Inference {
             });
             let result = result.unwrap_or_else(|why| self.failed(&named, &why));
             // a model takes its time, and a request taken back or
-            // replaced meanwhile is no longer a request to answer
+            // replaced meanwhile is no longer a request to answer. The
+            // request is in another peer's repo, so this narrows the
+            // gap and cannot close it: see the module's note on a
+            // proposal that outlives its request
             if self.asked_now(&path, &named).await.is_none() {
                 continue;
             }
