@@ -490,3 +490,31 @@ that fails the day FastATP closes it.
   fix. FastATP could build its tunnel client without a certificate
   store, or say what is missing. To be raised with FastATP; no public
   issue is open yet.
+
+### 14. Geese speaks MCP with a client of its own
+
+**Built** (`geese::mcp`, tested against a real server process).
+
+- **What.** A service peer talks to its MCP server through a small
+  client written for Geese (about 300 lines, stdio transport), not
+  through the official Rust SDK.
+- **Whose limit.** MCP's, at the bridge, and it is about custody. A
+  Tool record is meant to hold what the server said its tool is, and a
+  Result what the server answered. The official SDK reads both into its
+  own types, and a field its types do not name is dropped: a vendor
+  field on a tool, anything a newer revision of the protocol adds. A
+  peer that signed that would be signing the SDK's reading. Geese's
+  client hands on the JSON object the server sent, every field of it,
+  and a test holds it to that with a tool carrying two fields no schema
+  names.
+- **Cost.** Geese owns a protocol client: the greeting, paged tool
+  lists, a server's own requests and notifications arriving in the
+  middle of an answer, time limits, and stopping a server the way the
+  protocol asks. It offers a server nothing back (no sampling, no
+  roots, no questions to the user), so the surface is small. The HTTP
+  transport and its login are still to come, and may be where the SDK
+  earns a place beside this.
+- **What it says.** Nothing about FastATP. It is the cost of the one
+  hop where a signed record's contents come from a protocol with no
+  signatures: whoever sits there decides what "what the server said"
+  means, and Geese's answer is "all of it".
