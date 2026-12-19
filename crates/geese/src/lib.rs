@@ -9,6 +9,7 @@
 //! signed record checked against a capability the user signed, and a
 //! service's token never leaves the one container that uses it.
 
+pub mod archive;
 pub mod clock;
 pub mod concierge;
 pub mod custody;
@@ -21,6 +22,7 @@ pub mod rules;
 pub mod serve;
 pub mod service;
 pub mod tunnel;
+pub mod user;
 pub mod watch;
 
 /// The namespace of every record type Geese defines, in every install.

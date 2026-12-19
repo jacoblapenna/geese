@@ -111,9 +111,13 @@ writes a call for each. It carries the results and the refusals back to
 the model, and says in a record how each ask stands. It keeps no
 state of its own, so it can be stopped and started in the middle of
 anything. In the tests an ask becomes an answer across four peers, and
-the call made on the way walks back to the words. What is not built yet
-is the user's own peer and dashboard to ask and approve from, and the
-one command that starts it all. A small MCP server
+the call made on the way walks back to the words. The user's own peer
+is the fifth part: it signs the asks, the rules and each approval,
+follows the other peers, and keeps a proof of every record it reads in
+a folder of its own. A call walks back to the words from that folder
+alone, with every other peer switched off and after the call itself was
+deleted. What is not built yet is the dashboard to ask and approve
+from, and the one command that starts it all. A small MCP server
 with harmless tools and no login (`standin-mcp`) is built beside `geese`
 for tests and for trying things with nothing to sign up for.
 [FINDINGS.md](FINDINGS.md) says what each of those showed.

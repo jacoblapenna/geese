@@ -43,8 +43,46 @@ use crate::records::{
 };
 use crate::rules::Refusal;
 
-/// Verified records by address: the record's URI, then its CID and value.
-pub type Records = HashMap<String, (Cid, Value)>;
+/// Verified records by address. One address can have held more than one
+/// record over time, and a ref names one of them by its hash, so every
+/// one a reader verified is kept.
+#[derive(Debug, Clone, Default)]
+pub struct Records {
+    held: HashMap<String, Vec<(Cid, Value)>>,
+}
+
+impl Records {
+    /// No records.
+    #[must_use]
+    pub fn new() -> Records {
+        Records::default()
+    }
+
+    /// Add the record that `uri` held under the hash `cid`.
+    pub fn insert(&mut self, uri: String, cid: Cid, value: Value) {
+        let versions = self.held.entry(uri).or_default();
+        if !versions.iter().any(|(held, _)| *held == cid) {
+            versions.push((cid, value));
+        }
+    }
+
+    /// How many records are held, every version counted.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.held.values().map(Vec::len).sum()
+    }
+
+    /// Whether none is held.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.held.is_empty()
+    }
+
+    /// Every record `uri` is known to have held.
+    fn at(&self, uri: &str) -> &[(Cid, Value)] {
+        self.held.get(uri).map_or(&[], Vec::as_slice)
+    }
+}
 
 /// The chain does not hold. The message says which step, and why.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -101,7 +139,7 @@ pub fn read(mirror: &RepoMirror, records: &mut Records) -> Result<(), Broken> {
             .get_record(collection, rkey)
             .map_err(|error| Broken(format!("the record at {uri} cannot be read: {error}")))?;
         if let Some(value) = value {
-            records.insert(uri, (cid.clone(), value));
+            records.insert(uri, cid.clone(), value);
         }
     }
     Ok(())
@@ -110,15 +148,20 @@ pub fn read(mirror: &RepoMirror, records: &mut Records) -> Result<(), Broken> {
 /// The record a ref names, if it is there, unchanged, and of this kind.
 fn follow<R: Record>(records: &Records, named: &Ref, step: &str) -> Result<R, Broken> {
     let uri = &named.uri;
-    let Some((cid, value)) = records.get(uri) else {
+    let versions = records.at(uri);
+    if versions.is_empty() {
         return Err(Broken(format!("{step}: no record at {uri}")));
-    };
-    let hashed = cid_of(value).map(|cid| cid.to_string());
-    if cid.to_string() != named.cid || hashed.as_deref() != Ok(named.cid.as_str()) {
+    }
+    // the one that was named: held under that hash, and hashing to it
+    let named_one = versions.iter().find(|(cid, value)| {
+        let hashed = cid_of(value).map(|cid| cid.to_string());
+        cid.to_string() == named.cid && hashed.as_deref() == Ok(named.cid.as_str())
+    });
+    let Some((_, value)) = named_one else {
         return Err(Broken(format!(
             "{step}: the record at {uri} is not the one that was named"
         )));
-    }
+    };
     if named.collection() != R::NSID {
         return Err(Broken(format!("{step}: {uri} is not a {}", R::NSID)));
     }
