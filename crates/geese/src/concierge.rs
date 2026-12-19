@@ -55,7 +55,7 @@ use thiserror::Error;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
-use crate::archive::{Archive, ArchiveError};
+use crate::archive::{Archive, WriteError};
 use crate::clock;
 use crate::records::{
     Ask, Call, CarriedRefusal, CarriedResult, FINISH_CALLS, FINISH_ERROR, FINISH_LENGTH,
@@ -133,13 +133,19 @@ pub enum ConciergeError {
     /// A record the concierge made is not one its lexicon takes.
     #[error(transparent)]
     Record(#[from] Invalid),
-    /// The archive would not take the proof of a record just written.
-    #[error(transparent)]
-    Archive(#[from] ArchiveError),
-    /// The proof of a record just written did not hold, so it is not in
-    /// the trail.
-    #[error("the proof of {0} did not hold, and it was not filed")]
-    Unfiled(String),
+    /// A record just written could not be filed in the trail.
+    #[error(
+        "{record} could not be filed in the trail ({why}), and {}",
+        if *undone { "it was taken back" } else { "it could not be taken back: it still stands" }
+    )]
+    Unfiled {
+        /// The record.
+        record: String,
+        /// What went wrong.
+        why: String,
+        /// Whether the repo was put back as it was.
+        undone: bool,
+    },
     /// A watch stopped, which it does only by a fault in this program.
     #[error("the watch of {0} stopped")]
     Watch(String),
@@ -342,27 +348,9 @@ impl Concierge {
         Ok(())
     }
 
-    /// File the proof of a record just written, when there is an
-    /// archive to file it in.
-    async fn file(&self, desk: &RepoHandle, nsid: &str, rkey: &str) -> Result<(), ConciergeError> {
-        let Some(archive) = &self.archive else {
-            return Ok(());
-        };
-        let proof = desk.repo().await.prove(nsid, rkey)?;
-        let path = format!("{nsid}/{rkey}");
-        match archive.keep(&proof, desk.did(), &path).await? {
-            true => Ok(()),
-            false => Err(ConciergeError::Unfiled(format!(
-                "at://{}/{path}",
-                desk.did()
-            ))),
-        }
-    }
-
     /// Write a record and file the proof of it, or leave the repo as it
-    /// was. A record that is not in the trail does not stand: a peer
-    /// that read it in the moment between may have acted on it, and
-    /// nothing later would file it.
+    /// was. A record that is not in the trail does not stand: nothing
+    /// later would file it.
     async fn write(
         &self,
         desk: &RepoHandle,
@@ -370,26 +358,20 @@ impl Concierge {
         rkey: &str,
         record: Value,
     ) -> Result<(), ConciergeError> {
-        let before = match &self.archive {
-            Some(_) => desk.repo().await.get_record(nsid, rkey)?,
-            None => None,
-        };
-        desk.put_record(nsid, rkey, record).await?;
-        let Err(unfiled) = self.file(desk, nsid, rkey).await else {
+        let Some(archive) = &self.archive else {
+            desk.put_record(nsid, rkey, record).await?;
             return Ok(());
         };
-        let undone = match before {
-            Some(before) => desk.put_record(nsid, rkey, before).await.map(|_| ()),
-            None => desk.delete_record(nsid, rkey).await.map(|_| ()),
-        };
-        if let Err(error) = undone {
-            // the caller has to know the record still stands
-            return Err(ConciergeError::Unfiled(format!(
-                "at://{}/{nsid}/{rkey}, which could not be taken back either ({error}), after: {unfiled}",
-                desk.did()
-            )));
+        match archive.write(desk, nsid, rkey, record).await {
+            Ok(()) => Ok(()),
+            Err(WriteError::Desk(error)) => Err(error.into()),
+            Err(WriteError::Repo(error)) => Err(error.into()),
+            Err(WriteError::Unfiled { why, undone }) => Err(ConciergeError::Unfiled {
+                record: format!("at://{}/{nsid}/{rkey}", desk.did()),
+                why,
+                undone,
+            }),
         }
-        Err(unfiled)
     }
 
     /// Everything the concierge has written, read from its own repos.

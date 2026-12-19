@@ -42,8 +42,9 @@ use fastatp::crypto::decode_did_key;
 use fastatp::dagcbor::{self, Value};
 use fastatp::mirror::RepoMirror;
 use fastatp::proof::{self, Expect};
-use fastatp::repo::Repo;
+use fastatp::repo::{Repo, RepoError};
 use fastatp::resolver::KeyResolver;
+use fastatp::server::{PeerServerError, RepoHandle};
 use fastatp::source::{Checkpoint, FrameSource, SourceError};
 use fastatp::storage::Storage;
 use fastatp::tid::generate_tid;
@@ -71,6 +72,26 @@ pub enum ArchiveError {
         path: PathBuf,
         /// What is wrong with it.
         why: String,
+    },
+}
+
+/// Why a record was not written with its proof filed.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum WriteError {
+    /// The repo would not take the record. Nothing changed.
+    #[error(transparent)]
+    Desk(#[from] PeerServerError),
+    /// The repo could not be read. Nothing changed.
+    #[error(transparent)]
+    Repo(#[from] RepoError),
+    /// The record was written and the proof of it could not be filed.
+    #[error("{why}")]
+    Unfiled {
+        /// What went wrong.
+        why: String,
+        /// Whether the repo was put back as it was.
+        undone: bool,
     },
 }
 
@@ -138,6 +159,52 @@ impl Archive {
         }
         let folder = self.0.folder.join(did).join(collection).join(rkey);
         Some(folder.join(format!("{cid}.car")))
+    }
+
+    /// Write a record in a repo of this peer's own and file the proof
+    /// of it, or leave the repo as it was.
+    ///
+    /// A record that is not in the trail does not stand. If the proof
+    /// cannot be filed, what was at the path before is put back: the
+    /// earlier record, or nothing. For the moment between the two the
+    /// record was live, and a peer that read it then may have acted on
+    /// it. The caller sees that one such write runs at a time for a
+    /// path.
+    ///
+    /// # Errors
+    ///
+    /// [`WriteError`]: the repo would not take the record, or the proof
+    /// was not filed, with whether the repo was put back.
+    pub async fn write(
+        &self,
+        desk: &RepoHandle,
+        nsid: &str,
+        rkey: &str,
+        record: Value,
+    ) -> Result<(), WriteError> {
+        let before = desk.repo().await.get_record(nsid, rkey)?;
+        desk.put_record(nsid, rkey, record).await?;
+        let filed = async {
+            let proof = desk.repo().await.prove(nsid, rkey);
+            let proof = proof.map_err(|error| error.to_string())?;
+            let path = format!("{nsid}/{rkey}");
+            match self.keep(&proof, desk.did(), &path).await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err("the proof of it did not hold".to_owned()),
+                Err(error) => Err(error.to_string()),
+            }
+        };
+        let Err(why) = filed.await else {
+            return Ok(());
+        };
+        let undone = match before {
+            Some(before) => desk.put_record(nsid, rkey, before).await.map(|_| ()),
+            None => desk.delete_record(nsid, rkey).await.map(|_| ()),
+        };
+        Err(WriteError::Unfiled {
+            why,
+            undone: undone.is_ok(),
+        })
     }
 
     /// Keep `proof` as the proof that the repo of `did` held a record at

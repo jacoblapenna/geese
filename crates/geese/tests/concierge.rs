@@ -508,10 +508,7 @@ async fn a_record_that_cannot_be_filed_is_taken_back_and_the_loop_stops() {
         .await
         .unwrap();
     assert!(
-        matches!(
-            stopped,
-            ConciergeError::Archive(_) | ConciergeError::Unfiled(_)
-        ),
+        matches!(stopped, ConciergeError::Unfiled { undone: true, .. }),
         "{stopped}"
     );
     // nothing the loop wrote stands: no model was asked, and the user

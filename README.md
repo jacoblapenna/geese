@@ -110,7 +110,7 @@ services = ["time", "fetch"]
 
 [dashboard]
 listen = "127.0.0.1:8080"     # the dashboard, on this machine only
-archive = "/archive"          # the trail: a proof of every record
+archive = "/archive"          # the trail: proofs of what this peer signed or read
 ```
 
 Nothing in the file has a default that names a place, and it holds no
