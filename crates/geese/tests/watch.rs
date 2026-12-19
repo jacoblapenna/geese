@@ -41,6 +41,10 @@ struct Faults {
     spoil: AtomicUsize,
     /// Streams to end early, as a producer closing would.
     end: AtomicUsize,
+    /// Whether the stream has gone silent: open, and carrying nothing.
+    silent: std::sync::atomic::AtomicBool,
+    /// Whether a fetch gets no answer at all.
+    unanswered: std::sync::atomic::AtomicBool,
     /// Fetches to answer with an older copy, kept in `old`.
     stale: AtomicUsize,
     old: std::sync::Mutex<Option<Checkpoint>>,
@@ -105,6 +109,9 @@ impl FrameSource for Wire {
                     self.stream = None;
                     return Ok(None);
                 }
+                if self.faults.silent.load(Ordering::SeqCst) {
+                    std::future::pending::<()>().await;
+                }
                 let Some(frame) = stream.next().await else {
                     return Ok(None);
                 };
@@ -129,6 +136,9 @@ impl FrameSource for Wire {
     ) -> BoxFuture<'a, Result<Option<Checkpoint>, SourceError>> {
         Box::pin(async move {
             self.faults.fetches.fetch_add(1, Ordering::SeqCst);
+            if self.faults.unanswered.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
             let request = Request::get(GET_REPO_PATH)
                 .with_query("did", did)
                 .with_remote(self.from);
@@ -161,6 +171,8 @@ fn quick() -> Pace {
     Pace {
         first: Duration::from_millis(5),
         most: Duration::from_millis(40),
+        // long enough that no test meets it by accident
+        check: Duration::from_secs(30),
     }
 }
 
@@ -559,9 +571,14 @@ async fn a_pace_that_would_never_pause_or_outruns_its_own_limit_is_refused() {
     let (host, desk, reader) = producer(folder.path()).await;
     let second = Duration::from_secs(1);
 
-    for (first, most) in [(Duration::ZERO, second), (second * 2, second)] {
+    for (first, most, check) in [
+        (Duration::ZERO, second, second),
+        (second * 2, second, second),
+        (second, second, Duration::ZERO),
+    ] {
         let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
-        let refused = Watch::start(desk.did(), wire, None, Pace { first, most }).unwrap_err();
+        let refused =
+            Watch::start(desk.did(), wire, None, Pace { first, most, check }).unwrap_err();
         assert!(matches!(refused, WatchError::Pace(_)));
         assert!(refused.to_string().contains("pace"));
     }
@@ -570,6 +587,7 @@ async fn a_pace_that_would_never_pause_or_outruns_its_own_limit_is_refused() {
     let steady = Pace {
         first: second,
         most: second,
+        check: second,
     };
     assert!(Watch::start(desk.did(), wire, None, steady).is_ok());
 }
@@ -629,4 +647,67 @@ impl FrameSource for Blind {
     fn close(&mut self) -> BoxFuture<'_, ()> {
         self.0.close()
     }
+}
+
+fn watchful() -> Pace {
+    Pace {
+        check: Duration::from_millis(50),
+        ..quick()
+    }
+}
+
+#[tokio::test]
+async fn a_quiet_repo_is_asked_again_and_nothing_is_wrong() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    note(&desk, "a", "all there is").await;
+    let (wire, faults) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let watch = Watch::start(desk.did(), wire, None, watchful()).unwrap();
+    holds(&watch, &["a=all there is"]).await;
+    let before = faults.fetches.load(Ordering::SeqCst);
+
+    let mut changes = watch.changes();
+    changes.mark_unchanged();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // it looked again, more than once, and had nothing to say about it
+    assert!(faults.fetches.load(Ordering::SeqCst) >= before + 2);
+    assert!(!changes.has_changed().unwrap());
+    assert_eq!(watch.following().trouble, None);
+    note(&desk, "b", "and then more").await;
+    holds(&watch, &["a=all there is", "b=and then more"]).await;
+}
+
+#[tokio::test]
+async fn a_link_that_goes_silent_is_found_out_without_a_record_coming() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    note(&desk, "a", "seen").await;
+    let (wire, faults) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let watch = Watch::start(desk.did(), wire, None, watchful()).unwrap();
+    holds(&watch, &["a=seen"]).await;
+
+    // the stream stays open and carries nothing; the reader is evicted
+    faults.silent.store(true, Ordering::SeqCst);
+    host.evict("notes", &reader.did).await.unwrap();
+
+    let following = troubled(&watch, "404").await;
+    assert!(following.held.is_some());
+    assert_eq!(notes(&watch).await, ["a=seen"]);
+}
+
+#[tokio::test]
+async fn a_peer_that_never_answers_is_trouble_and_not_a_wait_for_ever() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    let (wire, faults) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    faults.unanswered.store(true, Ordering::SeqCst);
+
+    let watch = Watch::start(desk.did(), wire, None, watchful()).unwrap();
+
+    let following = troubled(&watch, "did not answer for its repo").await;
+    assert_eq!(following.held, None);
+    // and when it answers again the watch is there
+    faults.unanswered.store(false, Ordering::SeqCst);
+    holds(&watch, &[]).await;
 }

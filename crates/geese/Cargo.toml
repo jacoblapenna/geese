@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+axum = { workspace = true }
 clap = { workspace = true }
 fastatp = { workspace = true }
 serde_json = { workspace = true }

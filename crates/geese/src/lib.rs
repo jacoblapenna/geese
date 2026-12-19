@@ -15,6 +15,8 @@ pub mod host;
 pub mod identity;
 pub mod records;
 pub mod rules;
+pub mod serve;
+pub mod tunnel;
 pub mod watch;
 
 /// The namespace of every record type Geese defines, in every install.

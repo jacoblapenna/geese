@@ -107,6 +107,10 @@ pub struct Host {
     server: PeerServer,
     interface: Arc<dyn WireGuardInterface>,
     desks: std::sync::Mutex<BTreeMap<String, RepoHandle>>,
+    /// The WireGuard keys of the peers this one reaches out to. They
+    /// are on the interface for this peer's own reading, and no desk
+    /// explains them.
+    reached: std::sync::Mutex<BTreeSet<String>>,
     /// One change to who is admitted at a time, across every desk: they
     /// share the one interface.
     admitting: Mutex<()>,
@@ -146,6 +150,7 @@ impl Host {
             server,
             interface: Arc::new(interface),
             desks: std::sync::Mutex::default(),
+            reached: std::sync::Mutex::default(),
             admitting: Mutex::new(()),
         };
         for name in kept_desks(state)? {
@@ -182,6 +187,23 @@ impl Host {
     /// When the interface cannot say its key.
     pub fn wg_public_key(&self) -> Result<String, HostError> {
         Ok(self.interface.public_key()?)
+    }
+
+    /// Say that this peer reaches out to the peer whose interface has
+    /// this key, so the key stays on the interface whatever the desks
+    /// say: evicting that peer as a reader, or a reconcile, leaves this
+    /// peer's own way to it alone. It is not kept across a restart: a
+    /// peer says whom it reaches each time it starts.
+    pub fn reaches(&self, wg_public_key: &str) {
+        let mut reached = self.reached.lock().unwrap_or_else(|p| p.into_inner());
+        reached.insert(wg_public_key.to_owned());
+    }
+
+    fn reached(&self) -> BTreeSet<String> {
+        self.reached
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// The desks open here: each name, and its repo's DID.
@@ -293,8 +315,9 @@ impl Host {
         Ok(revoked.is_some())
     }
 
-    /// Make the interface's peers exactly the readers the desks name:
-    /// add the ones missing, remove the ones no desk explains. Run when
+    /// Make the interface's peers exactly the readers the desks name,
+    /// beside the peers this one reaches out to: add the readers
+    /// missing, remove the keys nothing explains. Run when
     /// the host opens, and on a timer of the caller's own.
     ///
     /// # Errors
@@ -324,18 +347,21 @@ impl Host {
                 changed.added.push(key.clone());
             }
         }
-        for key in held.keys().filter(|key| !wanted.contains_key(*key)) {
+        let reached = self.reached();
+        let stray = |key: &&String| !wanted.contains_key(*key) && !reached.contains(*key);
+        for key in held.keys().filter(stray) {
             self.interface.remove_peer(key)?;
             changed.removed.push(key.clone());
         }
         Ok(changed)
     }
 
-    /// The WireGuard keys admitted by every desk but this one. A change
-    /// to one desk must leave them on the interface: FastATP's reconciler
+    /// The WireGuard keys admitted by every desk but this one, and the
+    /// keys this peer reaches out to. A change to one desk must leave
+    /// them on the interface: FastATP's reconciler
     /// knows one repo, and the interface is shared by all.
     async fn keys_admitted_outside(&self, desk: &str) -> BTreeSet<String> {
-        let mut keys = BTreeSet::new();
+        let mut keys = self.reached();
         for (name, _) in self.desks() {
             if name == desk {
                 continue;

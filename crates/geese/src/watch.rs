@@ -18,6 +18,12 @@
 //!   back for the producer's whole repo, and it carries on from there.
 //!   While it cannot, it keeps what it last verified and says what is
 //!   wrong ([`Following::trouble`]), trying again at a slowing pace.
+//! - **It notices silence.** A quiet repo and a dead link look the same
+//!   to whoever is listening. When nothing has come for a while
+//!   ([`Pace::check`]) the watch fetches the whole repo again, so a
+//!   producer that is gone, or that stopped admitting this peer, becomes
+//!   trouble within that long and not at the next record, which may
+//!   never come.
 //! - **It never goes backwards.** Given a file to keep its place in, a
 //!   watch started again refuses any state older than the last one it
 //!   held, however validly signed.
@@ -50,11 +56,12 @@ pub enum WatchError {
     /// The repo to watch is not named by a key.
     #[error("{0} is not a did:key, and a geese peer is always named by its key")]
     NotAKey(String),
-    /// The pace would have the watch retry without a pause, or wait
-    /// longer at first than it ever may.
+    /// The pace would have the watch retry or check without a pause, or
+    /// wait longer at first than it ever may.
     #[error(
-        "a watch cannot retry at this pace: the first wait ({:?}) has to be more than nothing \
-         and no more than the longest ({:?})", .0.first, .0.most
+        "a watch cannot keep this pace: the first wait ({:?}) has to be more than nothing and \
+         no more than the longest ({:?}), and the check ({:?}) more than nothing",
+        .0.first, .0.most, .0.check
     )]
     Pace(Pace),
     /// The file that keeps the watch's place is there and cannot be used.
@@ -79,6 +86,13 @@ pub struct Pace {
     /// The longest wait. Each failure without progress doubles the wait
     /// up to this.
     pub most: Duration,
+    /// The longest the watch hears nothing before it asks the producer
+    /// for its whole repo again, and the longest it waits on any one
+    /// answer. A quiet repo and a dead link look the same from here, and
+    /// this is how the watch tells them apart: a producer it can no
+    /// longer reach, or that no longer admits it, is trouble within this
+    /// long. Never zero.
+    pub check: Duration,
 }
 
 impl Default for Pace {
@@ -86,6 +100,7 @@ impl Default for Pace {
         Pace {
             first: Duration::from_secs(1),
             most: Duration::from_secs(60),
+            check: Duration::from_secs(300),
         }
     }
 }
@@ -130,7 +145,7 @@ impl Watch {
         if !identity::is_key(did) {
             return Err(WatchError::NotAKey(did.to_owned()));
         }
-        if pace.first.is_zero() || pace.first > pace.most {
+        if pace.first.is_zero() || pace.first > pace.most || pace.check.is_zero() {
             return Err(WatchError::Pace(pace));
         }
         let mut mirror = RepoMirror::new(did, KeyResolver);
@@ -186,6 +201,27 @@ impl Drop for Watch {
     }
 }
 
+/// How a stream ended.
+enum Ended {
+    /// Nothing came for long enough that it is time to ask again.
+    Quiet,
+    /// Something went wrong after frames were taken in.
+    Progressed(String),
+    /// Something went wrong and nothing was taken in.
+    Failed(String),
+}
+
+/// The answer to `asked`, or the words for having waited too long.
+async fn within<T>(
+    patience: Duration,
+    asked: impl Future<Output = T>,
+    what: &str,
+) -> Result<T, String> {
+    tokio::time::timeout(patience, asked)
+        .await
+        .map_err(|_| format!("the peer did not answer for {what} in {patience:?}"))
+}
+
 /// The task behind a watch.
 struct Run {
     did: String,
@@ -203,30 +239,35 @@ impl Run {
     async fn forever(mut self, pace: Pace) {
         let mut wait = pace.first;
         loop {
-            let (why, progressed) = match self.catch_up().await {
-                Ok(()) => {
-                    let (why, frames) = self.stream().await;
-                    (why, frames > 0)
-                }
-                Err(why) => (why, false),
+            let ended = match self.catch_up(pace.check).await {
+                Ok(()) => self.stream(pace.check).await,
+                Err(why) => Ended::Failed(why),
             };
-            self.tell(Some(why)).await;
-            if progressed {
-                wait = pace.first;
+            match ended {
+                // nothing is wrong: it is time to look again
+                Ended::Quiet => wait = pace.first,
+                Ended::Progressed(why) => {
+                    self.tell(Some(why)).await;
+                    wait = pace.first;
+                    tokio::time::sleep(wait).await;
+                    wait = wait.saturating_mul(2).min(pace.most);
+                }
+                Ended::Failed(why) => {
+                    self.tell(Some(why)).await;
+                    tokio::time::sleep(wait).await;
+                    wait = wait.saturating_mul(2).min(pace.most);
+                }
             }
-            tokio::time::sleep(wait).await;
-            wait = wait.saturating_mul(2).min(pace.most);
         }
     }
 
     /// Fetch the producer's whole repo, verify it, hold it, and open the
-    /// stream from where it leaves off.
-    async fn catch_up(&mut self) -> Result<(), String> {
+    /// stream from where it leaves off. No one answer is waited on for
+    /// longer than `patience`.
+    async fn catch_up(&mut self, patience: Duration) -> Result<(), String> {
         self.source.close().await;
-        let fetched = self
-            .source
-            .checkpoint(&self.did)
-            .await
+        let fetched = within(patience, self.source.checkpoint(&self.did), "its repo")
+            .await?
             .map_err(|error| error.to_string())?
             .ok_or("there is no way to fetch the repo from here")?;
         // without it the stream could only be joined where it is now, and
@@ -243,32 +284,37 @@ impl Run {
             mirror.resume_from(seq);
         }
         self.source.advance(seq);
-        self.source
-            .open()
-            .await
+        within(patience, self.source.open(), "its stream")
+            .await?
             .map_err(|error| error.to_string())?;
         self.tell(None).await;
         Ok(())
     }
 
-    /// Take frames in until one cannot be. Answers with why it stopped
-    /// and how many frames were taken in.
-    async fn stream(&mut self) -> (String, usize) {
+    /// Take frames in until one cannot be, or until nothing has come for
+    /// `quiet`.
+    async fn stream(&mut self, quiet: Duration) -> Ended {
         let mut frames = 0;
+        let ended = |why: String, frames: usize| match frames {
+            0 => Ended::Failed(why),
+            _ => Ended::Progressed(why),
+        };
         loop {
-            let frame = match self.source.next().await {
-                Ok(Some(frame)) => frame,
-                Ok(None) => return ("the peer ended its stream".to_owned(), frames),
-                Err(error) => return (error.to_string(), frames),
+            let frame = match tokio::time::timeout(quiet, self.source.next()).await {
+                // whatever was in flight is had again from the whole repo
+                Err(_) => return Ended::Quiet,
+                Ok(Ok(Some(frame))) => frame,
+                Ok(Ok(None)) => return ended("the peer ended its stream".to_owned(), frames),
+                Ok(Err(error)) => return ended(error.to_string(), frames),
             };
             {
                 let mut mirror = self.mirror.write().await;
                 if let Err(error) = mirror.handle_frame(&frame).await {
-                    return (error.to_string(), frames);
+                    return ended(error.to_string(), frames);
                 }
                 if mirror.resync_target().is_some() {
                     let why = "the peer announced a state that has to be fetched";
-                    return (why.to_owned(), frames);
+                    return ended(why.to_owned(), frames);
                 }
                 if let Some(seq) = mirror.seq() {
                     self.source.advance(seq);

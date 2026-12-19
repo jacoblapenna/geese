@@ -138,15 +138,20 @@ behind saying when and why. After a crash the peer rebuilds its tunnels
 from the records alone.
 
 What is tested so far is the doorman and the records, against an
-in-memory interface. The real WireGuard interface, where the kernel is
-what ties a request to a key, is not built yet.
+in-memory interface, and over real sockets on loopback, where a desk
+refuses even a reader it admits because loopback is no tunnel. The code
+that brings up the real WireGuard interface is written (`geese::tunnel`)
+and tested with the `ip` and `wg` programs stood in for. Two containers
+on a real tunnel, where the kernel is what ties a request to a key, is
+the next test to write.
 
 With MCP, the usual shape is one agent process holding every service's
 token, each good until someone remembers to revoke it at that service.
 
 ### A copy that mends itself and never goes backwards
 
-**Built** (`geese::watch`, tested through FastATP's own doorman).
+**Built** (`geese::watch`, tested through FastATP's own doorman, and over
+real sockets on loopback).
 
 Each peer keeps a verified copy of every repo it reads and decides from
 the copy. Nothing is held that the repo's own key did not sign, and a
@@ -162,6 +167,11 @@ fetches the owner's whole repo again, verifies it and carries on. Until
 it can, it keeps what it last verified and says in plain words what is
 wrong. A peer that was never admitted finds out it has been by trying
 again; nothing is restarted.
+
+A quiet repo and a dead link look the same to whoever is listening, so
+when nothing has come for a while the copy asks again. A producer that
+is gone, or that stopped admitting the reader, is reported within that
+time and not at the next record, which may never come.
 
 It also keeps its place in a small file. A signed state stays validly
 signed for ever, so a copy started again with nothing to compare against
@@ -417,4 +427,32 @@ that fails the day FastATP closes it.
   after its owner deleted it. Two small additions would close it without
   changing the philosophy: a handler for deletions, and read access to
   the verified copy a follow already keeps. To be raised with FastATP;
+  no public issue is open yet.
+
+### 12. A dead link looks like a quiet repo
+
+**Built** (`Pace::check` in `geese::watch`).
+
+- **What.** FastATP's `WebSocketSource` reconnects by itself when a
+  connection drops, for as long as it takes, and says so only in a log
+  line. A reader whose producer is gone, or which was evicted and can no
+  longer connect, waits inside the source and looks, from outside,
+  exactly like a reader of a repo nobody is writing to. Opening the
+  connection has no time limit either. Geese's watch promises to say
+  what is wrong, so it does not rely on the source for that: when
+  nothing has arrived for a set time it closes the stream, fetches the
+  producer's whole repo again and reopens. An unreachable or refusing
+  producer then shows up as trouble within that time.
+- **Whose limit.** FastATP's. A `FrameSource` has no way to say "I have
+  lost the producer and am trying", and no cheap way to ask "are you
+  there, and am I current".
+- **Cost.** A whole-repo fetch per quiet period per reader (five minutes
+  by default), where one small request would do. On a home network
+  with small repos that is cheap, and it grows with the repo.
+- **What it says.** FastATP's follower is built to keep going, which is
+  right, and has no way to report that it is not getting anywhere, which
+  an application that shows its own health needs. Two on-philosophy
+  additions would remove the re-fetch: a source that reports a lost
+  connection to whoever is driving it, and a way to ask a producer for
+  its latest commit through the same source. To be raised with FastATP;
   no public issue is open yet.
