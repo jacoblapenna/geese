@@ -9,7 +9,10 @@
 //! signed record checked against a capability the user signed, and a
 //! service's token never leaves the one container that uses it.
 
+pub mod clock;
+pub mod custody;
 pub mod identity;
+pub mod records;
 
 /// The namespace of every record type Geese defines, in every install.
 ///
