@@ -9,8 +9,9 @@ use fastatp::dagcbor::Value;
 use fastatp::lexicon::Lexicon;
 use geese::NAMESPACE;
 use geese::records::{
-    Ask, Call, CarriedResult, FINISH_CALLS, FINISH_STOP, InferenceRequest, InferenceResult,
-    JSON_MAX, OfferedTool, ProposedCall, RECORDS, Record, Ref, Tool, ToolResult, cid_of,
+    Ask, Call, CarriedResult, FINISH_CALLS, FINISH_ERROR, FINISH_STOP, InferenceRequest,
+    InferenceResult, JSON_MAX, OfferedTool, ProposedCall, RECORDS, Record, Ref, Tool, ToolResult,
+    cid_of,
 };
 
 const WHEN: &str = "2026-12-18T09:30:00.000Z";
@@ -421,6 +422,38 @@ fn a_proposal_finishes_with_calls_when_and_only_when_it_proposes_some() {
         said
     );
     assert!(refused(&unknown).contains(r#"`finish` is "bored""#));
+}
+
+#[test]
+fn a_proposal_that_failed_says_why_and_no_other_does() {
+    let mut failed = proposal();
+    failed.calls.clear();
+    failed.finish = FINISH_ERROR.to_owned();
+    let unexplained = failed.clone();
+    failed.error = Some("the model did not answer".to_owned());
+    let mut empty = failed.clone();
+    empty.error = Some(String::new());
+    let mut explained_success = proposal();
+    explained_success.error = Some("nothing went wrong".to_owned());
+
+    assert_eq!(
+        InferenceResult::read(&failed.record().unwrap()).unwrap(),
+        failed
+    );
+    let rule = "`error` says why when, and only when, `finish` is \"error\"";
+    assert!(refused(&unexplained).ends_with(rule));
+    assert!(refused(&explained_success).ends_with(rule));
+    // and saying nothing is not saying why
+    assert!(refused(&empty).contains("error"));
+}
+
+#[test]
+fn two_results_are_not_carried_for_one_proposed_call() {
+    let result = named(ToolResult::NSID, "x");
+    let mut twice = carrying(result, named(Call::NSID, "c"), r#"{"content": []}"#, false);
+    twice.results.push(twice.results[0].clone());
+
+    assert!(refused(&twice).contains(r#"two carried results answer the proposed call "call-1""#));
 }
 
 #[test]

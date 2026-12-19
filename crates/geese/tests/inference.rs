@@ -23,6 +23,7 @@ use axum::http::{HeaderMap, StatusCode};
 use common::Wire;
 use fastatp::BoxFuture;
 use fastatp::authz::MemoryWireGuard;
+use fastatp::crypto::{SIGNING_ALGORITHM, Signer};
 use fastatp::lexicon::Lexicon;
 use fastatp::server::RepoHandle;
 use fastatp::tid::generate_tid;
@@ -35,7 +36,7 @@ use geese::records::{
     Ask, Call, CarriedResult, InferenceRequest, InferenceResult, OfferedTool, ProposedCall, Record,
     Ref, Tool, ToolResult,
 };
-use geese::watch::{Pace, Watch};
+use geese::watch::{Following, Pace, Watch};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
@@ -56,6 +57,8 @@ fn quick() -> Pace {
 struct Script {
     shown: Mutex<Vec<Conversation>>,
     says: Mutex<VecDeque<Result<Proposal, ModelError>>>,
+    /// When set, the model thinks until it is told to stop.
+    thinking: Mutex<Option<Arc<tokio::sync::Notify>>>,
 }
 
 struct Scripted(Arc<Script>);
@@ -97,6 +100,10 @@ impl Model for Scripted {
     ) -> BoxFuture<'a, Result<Proposal, ModelError>> {
         Box::pin(async move {
             self.0.shown.lock().unwrap().push(conversation.clone());
+            let thinking = self.0.thinking.lock().unwrap().take();
+            if let Some(thinking) = thinking {
+                thinking.notified().await;
+            }
             let next = self.0.says.lock().unwrap().pop_front();
             next.unwrap_or_else(|| Ok(words("Nothing more to say.")))
         })
@@ -109,10 +116,10 @@ fn offered(name: &str) -> OfferedTool {
         "description": format!("The {name} tool."),
         "inputSchema": { "type": "object", "properties": { "text": { "type": "string" } } },
     });
-    let somewhere = "did:key:zDnaerDaTF5BXEavCrfRZEk316dpbLsfPDZ3WJ5hRTPFU2169";
+    let somewhere = Signer::generate(SIGNING_ALGORITHM).did_key();
     let record = fastatp::json::to_value(&json!({ "$type": Tool::NSID })).unwrap();
     OfferedTool {
-        tool: Ref::to(somewhere, Tool::NSID, name, &record).unwrap(),
+        tool: Ref::to(&somewhere, Tool::NSID, name, &record).unwrap(),
         name: name.to_owned(),
         definition: listed.to_string(),
     }
@@ -143,11 +150,15 @@ async fn wait_for<T>(what: &str, mut look: impl AsyncFnMut() -> Option<T>) -> T 
     }
 }
 
-struct Running(JoinHandle<InferenceError>);
+struct Running {
+    task: JoinHandle<InferenceError>,
+    /// How the model peer's reading of the requests is going.
+    reading: tokio::sync::watch::Receiver<Following>,
+}
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.0.abort();
+        self.task.abort();
     }
 }
 
@@ -181,9 +192,13 @@ impl Cast {
     fn start(&self, model: impl Model + 'static) -> Running {
         let (wire, _) = Wire::new(&self.concierge, &self.key, self.asks.did());
         let requests = Watch::start(self.asks.did(), wire, None, quick()).unwrap();
+        let reading = requests.changes();
         let inference = Inference::new(self.desk.clone(), model, requests);
         assert!(format!("{inference:?}").contains(self.desk.did()));
-        Running(tokio::spawn(inference.run()))
+        Running {
+            task: tokio::spawn(inference.run()),
+            reading,
+        }
     }
 
     /// A first request: the user's words and the tools on offer.
@@ -426,6 +441,8 @@ async fn a_model_that_fails_or_says_what_is_no_proposal_ends_the_request_in_an_e
         Ok(proposing(&[("a", "echo", "{text: honk")])),
         // two calls under one id
         Ok(proposing(&[("a", "echo", "{}"), ("a", "echo", "{}")])),
+        // a tool nobody offered it
+        Ok(proposing(&[("a", "wipe", "{}")])),
         Ok(Proposal {
             cut_short: true,
             ..words("And then")
@@ -434,7 +451,7 @@ async fn a_model_that_fails_or_says_what_is_no_proposal_ends_the_request_in_an_e
     let _model = cast.start(model);
     let first = cast.first(&["echo"]);
     let mut results = Vec::new();
-    for _ in 0..4 {
+    for _ in 0..5 {
         let asked = cast.ask(&first).await;
         results.push(cast.proposal(&asked).await.1);
     }
@@ -447,13 +464,53 @@ async fn a_model_that_fails_or_says_what_is_no_proposal_ends_the_request_in_an_e
     assert!(error(1).starts_with("the model's proposal cannot be kept"));
     assert!(error(1).contains("arguments"));
     assert!(error(2).contains("share the id"));
-    for failed in &results[..3] {
+    assert_eq!(
+        error(3),
+        r#"the model proposed "wipe", a tool it was not offered"#
+    );
+    for failed in &results[..4] {
         assert_eq!(failed.finish, "error");
         assert_eq!(failed.model, "scripted");
     }
     // running out of room is not an error: what was said is kept
-    assert_eq!(results[3].finish, "length");
-    assert_eq!(results[3].text.as_deref(), Some("And then"));
+    assert_eq!(results[4].finish, "length");
+    assert_eq!(results[4].text.as_deref(), Some("And then"));
+}
+
+#[tokio::test]
+async fn a_request_taken_back_while_the_model_thinks_gets_no_proposal() {
+    let cast = Cast::new().await;
+    let (model, script) = scripted();
+    let thinking = Arc::new(tokio::sync::Notify::new());
+    *script.thinking.lock().unwrap() = Some(thinking.clone());
+    let mut model = cast.start(model);
+    let first = cast.first(&["echo"]);
+    let withdrawn = cast.ask(&first).await;
+    wait_for("the model to be asked", async || {
+        (script.shown.lock().unwrap().len() == 1).then_some(())
+    })
+    .await;
+
+    cast.asks
+        .delete_record(InferenceRequest::NSID, withdrawn.rkey())
+        .await
+        .unwrap();
+    let later = cast.ask(&first).await;
+    // the model goes on thinking until its peer has read both changes
+    let rev = cast.asks.repo().await.rev().to_owned();
+    let read = model.reading.wait_for(|reading| {
+        let held = reading.held.as_ref();
+        held.is_some_and(|held| held.rev == rev)
+    });
+    tokio::time::timeout(Duration::from_secs(20), read)
+        .await
+        .unwrap()
+        .unwrap();
+    thinking.notify_one();
+
+    cast.proposal(&later).await;
+    assert!(cast.answered(&withdrawn).await.is_none());
+    assert_eq!(script.shown.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -527,7 +584,7 @@ async fn the_stand_in_model_follows_its_three_rules() {
 }
 
 /// What an endpoint was sent: the key, if any, and the body.
-type Sent = (Option<String>, Value);
+type Sent = (Option<String>, String);
 
 /// A chat completions endpoint on this machine that answers what a test
 /// tells it to and keeps what it was sent.
@@ -544,9 +601,7 @@ async fn endpoint(answers: Vec<(u16, String)>) -> Endpoint {
     let handler = async move |headers: HeaderMap, body: String| {
         let key = headers.get("authorization");
         let key = key.map(|key| key.to_str().unwrap().to_owned());
-        seen.lock()
-            .unwrap()
-            .push((key, serde_json::from_str(&body).unwrap()));
+        seen.lock().unwrap().push((key, body));
         let (status, said) = answers.lock().unwrap().pop_front().unwrap();
         (StatusCode::from_u16(status).unwrap(), said)
     };
@@ -632,9 +687,10 @@ async fn a_conversation_is_put_to_a_chat_completions_endpoint_in_its_own_terms()
     assert_eq!(last, words("It said honk."));
 
     let asked = server.asked.lock().unwrap();
+    let body = |at: usize| serde_json::from_str::<Value>(&asked[at].1).unwrap();
     // a local model is sent no key
     assert_eq!(asked[0].0, None);
-    let first = &asked[0].1;
+    let first = &body(0);
     assert_eq!(first["model"], "qwen-small");
     assert_eq!(first["stream"], false);
     assert_eq!(
@@ -652,7 +708,8 @@ async fn a_conversation_is_put_to_a_chat_completions_endpoint_in_its_own_terms()
             "parameters": { "type": "object", "properties": { "text": { "type": "string" } } },
         }})
     );
-    let messages = asked[1].1["messages"].as_array().unwrap();
+    let second = body(1);
+    let messages = second["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 6);
     assert_eq!(messages[2]["role"], "assistant");
     assert_eq!(messages[2]["tool_calls"][1]["id"], "call-2");
@@ -689,7 +746,8 @@ async fn a_key_is_sent_only_when_one_is_given_and_a_cut_off_answer_says_so() {
     let asked = server.asked.lock().unwrap();
     assert_eq!(asked[0].0.as_deref(), Some("Bearer sk-not-a-real-key"));
     // with no tools on offer, none are named
-    assert!(asked[0].1.get("tools").is_none());
+    let body: Value = serde_json::from_str(&asked[0].1).unwrap();
+    assert!(body.get("tools").is_none());
 }
 
 #[tokio::test]
@@ -706,6 +764,7 @@ async fn an_endpoint_that_refuses_or_talks_nonsense_or_is_not_there_is_an_error(
             json!({ "tool_calls": [{ "id": "a", "function": {} }] }),
             "tool_calls",
         ),
+        completion(json!({ "content": "Done.", "tool_calls": "echo" }), "stop"),
     ])
     .await;
     let mut model = OpenAi::new(&server.address, "m", patient()).unwrap();
@@ -714,7 +773,7 @@ async fn an_endpoint_that_refuses_or_talks_nonsense_or_is_not_there_is_an_error(
         turns: vec![Turn::User("Hello.".to_owned())],
     };
     let mut errors = Vec::new();
-    for _ in 0..5 {
+    for _ in 0..6 {
         errors.push(model.propose(&conversation).await.unwrap_err());
     }
 
@@ -727,6 +786,8 @@ async fn an_endpoint_that_refuses_or_talks_nonsense_or_is_not_there_is_an_error(
     assert!(errors[2].to_string().contains("it has no choices"));
     assert!(errors[3].to_string().contains("no message"));
     assert!(errors[4].to_string().contains("no function name"));
+    // calls that cannot be read are not taken for no calls
+    assert!(errors[5].to_string().contains("tool calls are not a list"));
 
     // nothing listens here
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -741,6 +802,12 @@ async fn an_endpoint_that_refuses_or_talks_nonsense_or_is_not_there_is_an_error(
     let refused = OpenAi::new("ollama:11434", "m", patient()).unwrap_err();
     assert!(matches!(refused, ModelError::Endpoint { .. }));
     assert!(refused.to_string().contains("not an http or https address"));
+    // nor is a model with no name, or one too long for a proposal
+    for unnameable in [String::new(), "  ".to_owned(), "m".repeat(201)] {
+        let refused = OpenAi::new("https://example.com/v1", &unnameable, patient()).unwrap_err();
+        assert!(matches!(refused, ModelError::Name(_)), "{unnameable:?}");
+        assert!(refused.to_string().contains("cannot name a model"));
+    }
 }
 
 #[tokio::test]

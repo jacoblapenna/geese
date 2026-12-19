@@ -264,9 +264,9 @@ concierge turns it into a call only if it names a tool that was on
 offer, and the service peer runs that only under the user's rules.
 
 What the model is shown is not a transcript a client assembled and
-sent. The model peer builds it from records: each request names the
-proposal it follows, and the peer accepts only proposals it wrote
-itself and still holds unchanged. A request that claims the model said
+sent. The model peer builds it from records: each request after the
+first names the proposal it follows, and the peer accepts only
+proposals it wrote itself and still holds unchanged. A request that claims the model said
 something it did not is answered with an error. So "what did the model
 see before it proposed this" has an exact answer, in records, for
 every call.

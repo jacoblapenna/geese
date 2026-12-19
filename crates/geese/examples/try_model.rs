@@ -5,7 +5,7 @@
 //!
 //! ```bash
 //! cargo run -p geese --example try_model -- \
-//!     http://127.0.0.1:11434/v1 your-model "Use the echo tool to say honk."
+//!     https://example.com/v1 your-model "Use the echo tool to say honk."
 //! ```
 //!
 //! The model is offered one tool, `echo`, and nothing is run: a proposal
@@ -14,6 +14,7 @@
 
 use std::time::Duration;
 
+use fastatp::crypto::{SIGNING_ALGORITHM, Signer};
 use geese::inference::{Conversation, Model, OpenAi, Rote, Turn};
 use geese::records::{OfferedTool, Ref, Tool};
 use serde_json::json;
@@ -34,10 +35,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     });
     let record = fastatp::json::to_value(&echo)?;
-    let nobody = "did:key:zDnaerDaTF5BXEavCrfRZEk316dpbLsfPDZ3WJ5hRTPFU2169";
+    // no service peer is behind this tool, so its record is in nobody's
+    // repo: a key made now and thrown away
+    let nobody = Signer::generate(SIGNING_ALGORITHM).did_key();
     let offered = OfferedTool {
         tool: Ref::to(
-            nobody,
+            &nobody,
             <Tool as fastatp::lexicon::Lexicon>::NSID,
             "echo",
             &record,

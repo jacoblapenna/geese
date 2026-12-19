@@ -473,7 +473,7 @@ pub struct InferenceResult {
     pub finish: String,
     /// Why there is no proposal, in the model peer's words. There when,
     /// and only when, `finish` is `error`.
-    #[lexicon(max_graphemes = 1000)]
+    #[lexicon(min_length = 1, max_graphemes = 1000)]
     pub error: Option<String>,
     /// When the model peer wrote this.
     #[lexicon(rename = "createdAt", format = "datetime")]

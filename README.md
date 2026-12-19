@@ -87,7 +87,8 @@ key. A new folder is a new peer. The folder holds the peer's key: git ignores
 any folder named `state`, so keep peers under one or outside the checkout.
 
 The rest of what is built is a library with tests, not yet reachable from
-the command line: the records and the walk from any tool call back to the
+the `geese` command (one piece has an example program to run by hand,
+below): the records and the walk from any tool call back to the
 words that asked for it, the user's rules and signed approvals, a peer's
 desks (a repo and key for each audience, with readers as signed records),
 a verified copy of another peer's repo that recovers by itself, and the
@@ -121,12 +122,14 @@ containers, their network and their volume are removed when it is done;
 the image it built stays in Docker.
 
 To see whether a model you run proposes tool calls, before any peer is
-put in front of it, ask it by hand. The endpoint and the model are yours
-to name; nothing is run, because a proposal is only a proposal:
+put in front of it, ask it by hand. Put your own endpoint and model in
+place of the two below (for a model served on the same machine, that
+machine's own address and the port its server listens on). Nothing is
+run, because a proposal is only a proposal:
 
 ```bash
 cargo run -p geese --example try_model -- \
-    http://127.0.0.1:11434/v1 your-model "Use the echo tool to say honk."
+    https://example.com/v1 your-model "Use the echo tool to say honk."
 ```
 
 ## The name

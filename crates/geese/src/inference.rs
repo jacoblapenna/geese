@@ -17,6 +17,13 @@
 //!   words, each earlier proposal as this peer wrote it, and the results
 //!   the concierge carried. A request that follows a proposal this peer
 //!   did not write is not answered with a proposal.
+//!
+//!   That is as far as this peer can check, and on purpose: it has no
+//!   tunnel to the user's peer or to any service peer, so it cannot
+//!   hold the words it is given to the ask the user signed, or a
+//!   carried result to the record a service wrote. The request carries
+//!   refs to both, and the user's own peer, which reads every repo,
+//!   holds each copy to its original ([`crate::custody`]).
 //! - **It answers every request once.** A proposal is kept under a key
 //!   made from the request, so a request has one answer from this peer.
 //!   A model that fails, or says something that cannot be a proposal,
@@ -59,6 +66,9 @@ const ROUNDS_MAX: usize = 64;
 
 /// The most a model endpoint's answer may be, in bytes.
 const ANSWER_MAX: usize = 8 * 1024 * 1024;
+
+/// The most a model's name is, in characters.
+const MODEL_NAME_MAX: usize = 200;
 
 /// The most an `error` says, in characters.
 const ERROR_MAX: usize = 1000;
@@ -119,6 +129,9 @@ pub enum ModelError {
         /// What is wrong with it.
         reason: String,
     },
+    /// The name given for the model cannot be written into a proposal.
+    #[error("{0:?} cannot name a model: a name is 1 to 200 characters")]
+    Name(String),
     /// The endpoint could not be reached, or did not answer in time.
     #[error("the model at {url} did not answer: {reason}")]
     Unreachable {
@@ -144,8 +157,8 @@ pub enum ModelError {
 
 /// A model, as a model peer uses one.
 pub trait Model: Send {
-    /// The model's name, as its peer knows it. It is written into every
-    /// proposal.
+    /// The model's name, as its peer knows it: 1 to 200 characters. It
+    /// is written into every proposal.
     fn name(&self) -> &str;
 
     /// What the model says next.
@@ -263,6 +276,16 @@ impl Inference {
                 Err(broken) => Err(broken),
             };
             let result = said.and_then(|proposal| {
+                // a model names a tool by the name it was shown, and a
+                // name it was not shown names nothing
+                let unoffered = proposal.calls.iter();
+                let mut unoffered = unoffered.filter(|call| request.offered(&call.name).is_none());
+                if let Some(call) = unoffered.next() {
+                    return Err(format!(
+                        "the model proposed {:?}, a tool it was not offered",
+                        call.name
+                    ));
+                }
                 let result = self.result(&named, proposal);
                 // what a model says is held to the lexicon like any
                 // record, and a proposal that is not one is an error
@@ -270,6 +293,11 @@ impl Inference {
                 kept.map_err(|invalid| format!("the model's proposal cannot be kept: {invalid}"))
             });
             let result = result.unwrap_or_else(|why| self.failed(&named, &why));
+            // a model takes its time, and a request taken back or
+            // replaced meanwhile is no longer a request to answer
+            if self.asked_now(&path, &named).await.is_none() {
+                continue;
+            }
             self.desk
                 .put_record(InferenceResult::NSID, &key, result.record()?)
                 .await?;
@@ -445,14 +473,15 @@ pub struct OpenAi {
 
 impl OpenAi {
     /// The model named `model` at `endpoint`, the base address the
-    /// protocol's paths hang from (`http://127.0.0.1:11434/v1` for an
-    /// Ollama on the same machine). One answer is waited on for
-    /// `patience`: a model on a CPU is slow, so this is minutes.
+    /// protocol's paths hang from (`https://example.com/v1`). One
+    /// answer is waited on for `patience`: a model on a CPU is slow, so
+    /// this is minutes.
     ///
     /// # Errors
     ///
-    /// When the endpoint is not an `http` or `https` address, or no HTTP
-    /// client can be made.
+    /// When the endpoint is not an `http` or `https` address, when the
+    /// model's name is empty or longer than a proposal can carry, or
+    /// when no HTTP client can be made.
     pub fn new(endpoint: &str, model: &str, patience: Duration) -> Result<OpenAi, ModelError> {
         let unusable = |reason: String| ModelError::Endpoint {
             endpoint: endpoint.to_owned(),
@@ -461,6 +490,10 @@ impl OpenAi {
         let base = endpoint.trim_end_matches('/');
         if !(base.starts_with("http://") || base.starts_with("https://")) {
             return Err(unusable("it is not an http or https address".to_owned()));
+        }
+        // the name goes into every proposal, which holds it to this
+        if model.trim().is_empty() || model.chars().count() > MODEL_NAME_MAX {
+            return Err(ModelError::Name(model.to_owned()));
         }
         let client = reqwest::Client::builder().timeout(patience).build();
         Ok(OpenAi {
@@ -623,7 +656,12 @@ fn completion(said: &Value) -> Result<Proposal, ModelError> {
     let text = message.get("content").and_then(Value::as_str);
     let text = text.filter(|text| !text.trim().is_empty());
     let mut calls = Vec::new();
-    let proposed = message.get("tool_calls").and_then(Value::as_array);
+    let proposed = match message.get("tool_calls") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(proposed)) => Some(proposed),
+        // calls that cannot be read are not the same as no calls
+        Some(_) => return Err(unreadable("its tool calls are not a list")),
+    };
     for (at, call) in proposed.into_iter().flatten().enumerate() {
         let function = call.get("function");
         let name = function.and_then(|function| function.get("name")?.as_str());
