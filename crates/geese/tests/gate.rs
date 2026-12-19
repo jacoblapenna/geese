@@ -447,3 +447,39 @@ async fn the_gate_waits_for_the_user_to_finish_changing_their_mind() {
     assert_eq!(reason(&passed), "no-rules");
     assert!(calls.repo().await.list_records(Call::NSID).is_empty());
 }
+
+#[tokio::test]
+async fn taking_back_leaves_a_refused_call_in_the_trail_and_clears_one_let_through() {
+    let bench = Bench::new().await;
+    bench.rules(MODE_BLOCK).await;
+    // refused: it stays where it is, with why
+    let refused = bench.commit("delete").await;
+    let Passed::Refused { said, .. } = &refused else {
+        panic!("not refused")
+    };
+    bench.gate.take_back("fetch", &said.call).await.unwrap();
+    assert_eq!(bench.gate.kept().await.len(), 1);
+    bench
+        .main
+        .delete_record(Call::NSID, said.call.rkey())
+        .await
+        .unwrap();
+
+    // let through and still kept: taken back by the address it waited
+    // at, it goes from where the service reads too
+    let Passed::Held(kept) = bench.commit("send").await else {
+        panic!("not held")
+    };
+    let record = bench.call("send").record().unwrap();
+    bench
+        .calls
+        .put_record(Call::NSID, kept.rkey(), record)
+        .await
+        .unwrap();
+    assert_eq!(bench.sent().await, 1);
+
+    bench.gate.take_back("fetch", &kept).await.unwrap();
+
+    assert_eq!(bench.sent().await, 0);
+    assert!(bench.gate.kept().await.is_empty());
+}

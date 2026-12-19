@@ -861,17 +861,18 @@ impl Concierge {
             };
             for made in written.calls.get(&proposal.key()).into_iter().flatten() {
                 let seat = &self.seats[made.seat];
-                // a call kept in the main repo is taken back unless it
-                // ended there, in a refusal: then it is part of the
-                // trail. It is only looked at, never settled: a yes
-                // waiting to be acted on must not send a call for work
-                // that has stopped. One in the service's repo is taken
-                // back unless the service answered it
-                let ended = match made.kept {
-                    true => !self.gate.waits(&made.named).await?,
+                // a call kept in the main repo is taken back by the
+                // gate while it waits, in one step: it is never
+                // settled, so a yes waiting to be acted on sends
+                // nothing for work that has stopped. One that ended
+                // there in a refusal stays, as part of the trail. A
+                // call in the service's repo is taken back unless the
+                // service answered it
+                let answered = match made.kept {
+                    true => false,
                     false => ended(&*seat.service.read().await, made).is_some(),
                 };
-                if !ended {
+                if !answered {
                     self.gate.take_back(&seat.name, &made.named).await?;
                 }
             }

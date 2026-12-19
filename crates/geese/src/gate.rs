@@ -80,8 +80,9 @@ pub enum Passed {
     Written(Ref),
     /// It waits in the main repo, here, for the user's answer.
     Held(Ref),
-    /// It is not kept any more, and was never written: it was taken
-    /// back while it waited.
+    /// The call named is not kept in the main repo: it was taken back
+    /// while it waited, or it is not the record at that address now, or
+    /// none ever was. Nothing is written for it.
     Gone,
     /// It is in the main repo and was not let through.
     Refused {
@@ -385,21 +386,41 @@ impl Gate {
     /// Take a call back: delete it from where it is, the service's repo
     /// or the main one. Taking something back needs nobody's leave.
     ///
+    /// A call kept in the main repo is deleted only while it waits: one
+    /// that ended there in a refusal is part of the trail and stays.
+    /// Looking and deleting are one step, under the lock a yes is acted
+    /// on under, and the same key is cleared from the service's repo
+    /// too. So a call cannot be let through between the look and the
+    /// delete and be left where the service reads.
+    ///
     /// # Errors
     ///
-    /// When no service of this name is behind the gate, or the repo
+    /// When no service of this name is behind the gate, or a repo
     /// would not give the record up.
     pub async fn take_back(&self, name: &str, call: &Ref) -> Result<(), GateError> {
         let door = self.door(name)?;
-        // not between a yes being read and the write it allows
         let _decided = self.deciding.lock().await;
-        let desk = match call.did() == self.main.did() {
-            true => &self.main,
-            false => &door.calls,
-        };
-        match desk.delete_record(Call::NSID, call.rkey()).await {
+        let gone = |deleted| match deleted {
             Ok(_) | Err(PeerServerError::Repo(RepoError::NoRecord(_))) => Ok(()),
-            Err(error) => Err(error.into()),
+            Err(error) => Err(GateError::from(error)),
+        };
+        if call.did() != self.main.did() {
+            return gone(door.calls.delete_record(Call::NSID, call.rkey()).await);
+        }
+        if !matches!(self.stands(call).await?, Stands::Waits(_)) {
+            return Ok(());
+        }
+        gone(self.main.delete_record(Call::NSID, call.rkey()).await)?;
+        // the same record, if it was let through under this key
+        let sent = {
+            let calls = door.calls.repo().await;
+            let held = shelf::Held::listed(&*calls, Call::NSID);
+            held.iter()
+                .any(|(rkey, cid)| rkey == call.rkey() && cid.to_string() == call.cid)
+        };
+        match sent {
+            true => gone(door.calls.delete_record(Call::NSID, call.rkey()).await),
+            false => Ok(()),
         }
     }
 }
