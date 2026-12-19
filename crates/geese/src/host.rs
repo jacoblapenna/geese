@@ -226,6 +226,8 @@ impl Host {
         let _one_at_a_time = self.admitting.lock().await;
         let was_there = self.interface.peers()?.contains_key(wg_public_key);
         let sent_to = self.reached().get(wg_public_key).cloned().flatten();
+        // if the key cannot be put back now, it is still one this peer
+        // reaches, and the next reconcile puts it back
         if endpoint.is_none() && sent_to.is_some() {
             self.interface.remove_peer(wg_public_key)?;
         }

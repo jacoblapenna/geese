@@ -371,6 +371,8 @@ fn names_are_plain_and_every_peer_has_its_own() {
     assert!(refused(top, &twice).contains("names \"time\" twice"));
     let itself = USER.replace("\"fetch\"", "\"me\"");
     assert!(refused(top, &itself).contains("names \"me\" twice"));
+    let taken = refused(top, &USER.replace("fetch", "user"));
+    assert!(taken.contains("names a peer \"user\""), "{taken}");
     let shared = USER.replace("model = \"model\"", "model = \"time\"");
     assert!(refused(top, &shared).contains("names \"time\" twice"));
 }

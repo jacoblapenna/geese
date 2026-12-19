@@ -506,6 +506,14 @@ impl Config {
                      letters, digits and hyphens, starting with a letter or digit"
                 )));
             }
+            // the name every other peer keeps the user's peer under, and
+            // the one name kept with no address to be sent to
+            if peer == crate::connect::USER {
+                return Err(says(format!(
+                    "names a peer {peer:?} under [peers]: that is what every other peer calls \
+                     this one, so choose another"
+                )));
+            }
             if !names.insert(peer) {
                 return Err(says(format!(
                     "names {peer:?} twice, itself included: every peer has a name of its own"
