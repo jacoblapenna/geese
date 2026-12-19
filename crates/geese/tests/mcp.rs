@@ -398,12 +398,20 @@ async fn a_server_that_never_stops_talking_is_given_up_on() {
     program.arguments = vec!["-c".to_owned(), script];
     program.patience = Duration::from_secs(5);
     let mut server = Stdio::start(&program).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
 
-    // it answers, and does not read for ever
-    let asked = tokio::time::timeout(Duration::from_secs(10), server.tools_changed()).await;
+    // each look answers and does not read for ever. On a slow machine
+    // the first may come before the noise has started, and finds nothing
+    let flooded = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if let Err(gone) = server.tools_changed().await {
+                return gone;
+            }
+        }
+    };
+    let asked = tokio::time::timeout(Duration::from_secs(20), flooded).await;
 
-    assert!(matches!(asked, Ok(Err(McpError::Gone))), "{asked:?}");
+    assert!(matches!(asked, Ok(McpError::Gone)), "{asked:?}");
     assert!(matches!(
         server.tools().await.unwrap_err(),
         McpError::Broken

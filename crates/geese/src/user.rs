@@ -249,6 +249,9 @@ impl User {
         if ask.did() != self.asks.did() || ask.collection() != Ask::NSID {
             return Ok(false);
         }
+        // not while a record is being signed: one that is put back
+        // must not undo this
+        let _one_at_a_time = self.signing.lock().await;
         remove(&self.asks, Ask::NSID, ask.rkey()).await
     }
 
@@ -279,6 +282,7 @@ impl User {
     /// When no service has that name, or the repo will not be written.
     pub async fn drop_rules(&self, service: &str) -> Result<bool, UserError> {
         let seat = self.seat(service)?;
+        let _one_at_a_time = self.signing.lock().await;
         remove(&seat.control, Rules::NSID, RULES_KEY).await
     }
 
