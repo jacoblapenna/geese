@@ -206,9 +206,10 @@ revoke, no token to rotate and nothing to restart, and the service
 peer's own status record names the exact state of the user's repo it
 is deciding from, so the user can see that the edit arrived.
 
-The same holds in the other direction. A call the concierge deletes
-before it is approved is never run, even if the approval arrives
-later: an approval of a record that is gone approves nothing.
+The same holds in the other direction. Once the service peer has read
+that the concierge deleted a call, that call is never run, whatever
+approval arrives for it: an approval of a record that is gone approves
+nothing.
 
 With an agent that holds a token for each MCP server, stopping one
 service means finding where that agent keeps its configuration and
