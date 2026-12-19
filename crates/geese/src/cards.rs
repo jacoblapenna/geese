@@ -18,8 +18,9 @@
 //! on a card.
 //!
 //! A card is the operator's say-so, as the config file is: whoever can
-//! write to that folder can introduce a peer. So the first card read
-//! for a name is **pinned** in the reading peer's own state folder, and
+//! write to that folder can introduce a peer. So the first card a peer
+//! reads for a name that holds every desk it needs there is **pinned**
+//! in the reading peer's own state folder, and
 //! from then on a card for that name with another DID, another
 //! WireGuard key, or another DID for a desk already seen is refused.
 //! Where a peer is sent to may change, because a machine may move and
@@ -27,7 +28,7 @@
 //! back in by deleting its pin.
 
 use std::collections::BTreeMap;
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -151,11 +152,28 @@ fn disk(path: &Path) -> impl Fn(std::io::Error) -> CardError {
 }
 
 /// Write a file whole or not at all: beside its place, then moved in.
+///
+/// The scratch file is made new, never opened if it is there: the cards
+/// folder is written by every peer, and a link left under the scratch
+/// name must not send this write somewhere else. Whatever is under that
+/// name is removed first, itself and never what it points to.
 fn write_whole(path: &Path, text: &str) -> Result<(), CardError> {
     let mut beside = path.as_os_str().to_owned();
     beside.push(".new");
     let beside = PathBuf::from(beside);
-    std::fs::write(&beside, text).map_err(disk(&beside))?;
+    match std::fs::remove_file(&beside) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            return Err(disk(&beside)(error));
+        }
+        _ => {}
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&beside)
+        .map_err(disk(&beside))?;
+    file.write_all(text.as_bytes()).map_err(disk(&beside))?;
+    drop(file);
     std::fs::rename(&beside, path).map_err(disk(path))
 }
 
@@ -189,9 +207,14 @@ impl Cards {
         if let Some(why) = card.flaw() {
             return Err(CardError::NotACard { path, why });
         }
-        std::fs::create_dir_all(&self.folder).map_err(disk(&self.folder))?;
         // a card is plain data made here: it always serializes
         let text = serde_json::to_string_pretty(card).unwrap_or_default();
+        // what no reader would take is not written
+        if text.len() as u64 > CARD_MAX {
+            let why = format!("it would be longer than {CARD_MAX} bytes");
+            return Err(CardError::NotACard { path, why });
+        }
+        std::fs::create_dir_all(&self.folder).map_err(disk(&self.folder))?;
         write_whole(&path, &text)
     }
 
@@ -208,6 +231,10 @@ impl Cards {
             path: path.clone(),
             why,
         };
+        // the name becomes a file's name, here and under the pins
+        if !is_peer_name(name) {
+            return Err(not(format!("{name:?} is not a peer's name")));
+        }
         let file = match std::fs::File::open(&path) {
             Ok(file) => file,
             Err(none) if none.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -280,9 +307,13 @@ impl Cards {
     ///
     /// # Errors
     ///
-    /// When the card differs from what is pinned already, or the pin
-    /// cannot be written.
+    /// When the card is not a whole one, differs from what is pinned
+    /// already, or the pin cannot be written.
     pub fn pin(&self, card: &Card) -> Result<(), CardError> {
+        if let Some(why) = card.flaw() {
+            let path = self.pin_file(&card.name);
+            return Err(CardError::NotACard { path, why });
+        }
         let mut pin = Pin {
             role: card.role.clone(),
             did: card.did.clone(),

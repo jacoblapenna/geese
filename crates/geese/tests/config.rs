@@ -263,6 +263,14 @@ fn a_file_that_is_not_a_config_says_what_is_wrong() {
         let said = Config::parse(&head).unwrap_err().to_string();
         assert!(said.contains("it is host:port"), "{said}");
     }
+    for (key, port) in [
+        ("port", "port = 51820"),
+        ("serve_port", "serve_port = 2583"),
+    ] {
+        let zero = file(top, USER).replace(port, &format!("{key} = 0"));
+        let said = Config::parse(&zero).unwrap_err().to_string();
+        assert!(said.contains(&format!("[tunnel] {key} as 0")), "{said}");
+    }
     assert!(matches!(
         Config::parse("not = [toml"),
         Err(ConfigError::Parse(_))

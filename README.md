@@ -111,17 +111,21 @@ model = "model"
 services = ["time", "fetch"]
 ```
 
-Nothing in the file has a default that names a place, and nothing in it
-is secret: a peer mints its keys the first time it starts. The peers are
+Nothing in the file has a default that names a place, and it holds no
+peer's key and no secret two peers share: a peer mints its keys the first
+time it starts. The peers are
 introduced by what is public. Each writes a card (its DID, its WireGuard
 public key, where to send to, and the DID of each desk it keeps) to the
 folder they share, and reads the cards of the peers its config names. The
-first card read for a name is pinned, and a card that later says another
-key under that name is refused. The other roles have one table more:
+first card read for a name that holds the desks its reader needs is
+pinned, and a card that later says another key under that name is
+refused. The other roles have one table more:
 `[dashboard]` (a loopback address to listen on and a folder for the
 archive) for the user's peer, `[model]` (an endpoint and a model's name,
 or `kind = "rote"` for the stand-in) for a model peer, and `[server]`
-(the MCP server's command line) for a service peer. `geese run` brings
+(the MCP server's command line, and an environment for it if it wants
+one) for a service peer. A credential written there is in that one
+peer's file and goes to that one server. `geese run` brings
 up the peer's WireGuard interface, so it needs `CAP_NET_ADMIN` and
 nothing else; in a container, drop every other capability.
 

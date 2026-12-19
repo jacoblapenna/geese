@@ -74,6 +74,13 @@ if compose exec -T concierge curl -sS --max-time 5 http://me:8080/api/state >/de
 fi
 
 echo "3. nothing runs until the user signs rules, and then only with a signature"
+unruled=$(ask)
+reason=$(until_state "a call refused for want of rules" \
+    ".asks[] | select(.ask.uri == \"$unruled\") | .calls[0] | select(.state == \"refused\") | .refusal.reason" 90)
+if [ "$reason" != '"no-rules"' ]; then
+    echo "FAILED: with no rules signed, the call was refused as $reason"
+    exit 1
+fi
 page PUT /api/services/standin/rules \
     -d '{"tools": [{"name": "echo", "mode": "ask"}], "otherwise": "block"}' | jq -e '.rules.uri' >/dev/null
 until_state "the rules to arrive" '.services[0].rulesArrived' 60 >/dev/null
@@ -91,7 +98,13 @@ if [ "$answer" != '"The tool said: honk"' ]; then
     exit 1
 fi
 seconds=60
-until page POST /api/trace -d "{\"call\": $call}" | jq -e 'has("error") | not' >/dev/null; do
+# the words typed, and each step in order, each signed by a peer
+walked='.words == "Please echo {\"text\": \"honk\"} for me."
+    and ([.steps[].step] | .[0:5] == ["ask", "request", "proposal", "tool", "call"])
+    and .steps[0].says.text == .words
+    and .steps[4].says.tool == "echo"
+    and ([.steps[].signedBy | startswith("did:key:")] | all)'
+until page POST /api/trace -d "{\"call\": $call}" | jq -e "$walked" >/dev/null; do
     seconds=$((seconds - 1))
     if [ "$seconds" -le 0 ]; then
         echo "FAILED: the call did not walk back: $(page POST /api/trace -d "{\"call\": $call}")"
@@ -108,5 +121,10 @@ until_state "the tool to show as blocked" \
 second=$(ask)
 refused=$(until_state "the call to be refused" \
     ".asks[] | select(.ask.uri == \"$second\") | .calls[0] | select(.state == \"refused\") | .refusal" 90)
+reason=$(echo "$refused" | jq -r '.reason')
+if [ "$reason" != blocked ]; then
+    echo "FAILED: the call was refused, but as $reason and not because the user blocked it"
+    exit 1
+fi
 
 echo "passed: the first call ran with a signature and answered $answer; the second was refused: $refused"

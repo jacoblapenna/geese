@@ -187,6 +187,13 @@ fn what_is_not_a_card_is_refused() {
     assert!(wrong(&|card| card.endpoint = ":1".to_owned()).contains("not host:port"));
     let desk = wrong(&|card| drop(card.desks.insert("service".to_owned(), "x".to_owned())));
     assert!(desk.contains("its desk \"service\" is \"x\""), "{desk}");
+    // a card no reader would take for its length is not written either
+    let long = wrong(&|card| {
+        for desk in 0..1500 {
+            card.desks.insert(format!("desk-{desk}"), card.did.clone());
+        }
+    });
+    assert!(long.contains("it would be longer than"), "{long}");
     // nothing was written for any of them
     assert_eq!(theirs.read("time", "service").unwrap(), None);
 
@@ -219,6 +226,31 @@ fn what_is_not_a_card_is_refused() {
     assert!(said(theirs.read("fetch", "service")).contains("it names \"time\""));
     let why = said(theirs.read("time", "model"));
     assert!(why.contains("the card of a service"), "{why}");
+
+    // a name is a file's name, and one that would leave the folder is
+    // no name: nothing is read, and nothing is pinned
+    let stray = folder.path().join("outside.json");
+    std::fs::write(stray, serde_json::to_string(&good).unwrap()).unwrap();
+    let why = said(theirs.read("../outside", "service"));
+    assert!(why.contains("is not a peer's name"), "{why}");
+    let mut outside = good.clone();
+    outside.name = "../../outside".to_owned();
+    assert!(said(theirs.pin(&outside)).contains("is not a peer's name"));
+    assert!(!folder.path().join("other").exists());
+
+    // the scratch file is made new: a link left under its name is
+    // removed, and what it points to is untouched
+    let target = folder.path().join("target");
+    let scratch = folder.path().join("cards/time.json.new");
+    std::fs::write(&target, "untouched").unwrap();
+    std::os::unix::fs::symlink(&target, &scratch).unwrap();
+    mine.write(&good).unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+    assert_eq!(theirs.read("time", "service").unwrap(), Some(good.clone()));
+    // and a scratch name that cannot be cleared is an error
+    std::fs::create_dir(&scratch).unwrap();
+    assert!(matches!(mine.write(&good), Err(CardError::Disk { .. })));
+    std::fs::remove_dir(&scratch).unwrap();
 
     // a pin that is not one, and a folder that cannot be read
     theirs.pin(&good).unwrap();

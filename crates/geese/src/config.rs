@@ -3,8 +3,13 @@
 //!
 //! Every Geese peer is the same program. What makes one the user's
 //! peer and another a service peer is this file, read once when the
-//! peer starts. It is TOML, and it holds no secret: the keys are minted
-//! on first boot and kept in the state folder, never written here.
+//! peer starts. It is TOML. It holds no key of any peer and no secret
+//! two peers share: a peer's keys are minted on first boot and kept in
+//! its state folder, never written here. A hosted model's key is named
+//! by the file it is kept in. The one place a secret can be written is
+//! a service peer's own `[server.environment]`, for an MCP server that
+//! takes a credential from its environment: it is then in that one
+//! peer's file and goes to that one server, and nowhere else.
 //!
 //! Nothing in it has a default that names a place. The state folder,
 //! the interface, the ports, the address other peers send to, a model's
@@ -327,6 +332,17 @@ impl Config {
                 "gives [tunnel] endpoint as {endpoint:?}: it is host:port, where other peers \
                  send to"
             )));
+        }
+        for (key, port) in [
+            ("port", file.tunnel.port),
+            ("serve_port", file.tunnel.serve_port),
+        ] {
+            if port == 0 {
+                return Err(says(format!(
+                    "gives [tunnel] {key} as 0: other peers are told this port, so it is one \
+                     the operator chose"
+                )));
+            }
         }
         let File {
             peers,

@@ -347,9 +347,16 @@ booted from four files on real tunnels by `tests/install/run.sh`).
 
 Each peer starts from a short file: its name, its role, a state folder,
 its tunnel's ports, and the names of the peers it works with. There is
-no key in it, no token, and no secret the peers share. Every key is
-minted by the peer that owns it the first time it starts, and stays in
-that peer's folder.
+no key of any peer in it and no secret two peers share. A peer's
+signing key and its tunnel key are minted by that peer the first time
+it starts, and stay in its folder.
+
+Two things a peer needs from outside are still secrets, and each stays
+with the one peer that uses it. A hosted model's key is kept in a file
+the model peer's config names. A credential an MCP server takes from
+its environment can be written in that service peer's own config, under
+`[server.environment]`, and goes to that one server (see workaround 1
+for logging in).
 
 The peers are then introduced by what is public. Each writes a card to
 a folder the operator shares between them: its DID, its WireGuard
@@ -358,8 +365,8 @@ reads the cards of the peers its config names, admits them to the desks
 their role reads, and follows theirs. Who reads which desk is the same
 in every install and is one table in the code.
 
-The first card a peer reads for a name is pinned in its own state
-folder. After that, a card under that name with another DID, another
+The first card a peer reads for a name that holds every desk it
+needs from that peer is pinned in its own state folder. After that, a card under that name with another DID, another
 WireGuard key, or another repo behind a desk already seen is refused,
 and the peer stops and says which file to delete if the change was
 meant. So the shared folder is trusted once, at introduction, which is
@@ -368,8 +375,9 @@ nothing else.
 
 Compare an agent with a list of MCP servers. Its config file is where
 the tokens are, or where the paths to them are, and the one process
-that reads it holds them all. Here the files could be published, and
-the cards too.
+that reads it holds them all. Here the cards could be published, and so
+could every config file but a service peer's that was given a
+credential, which holds that one service's and no other.
 
 ## Workarounds
 
