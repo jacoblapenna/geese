@@ -522,6 +522,16 @@ fn top(title: &str) -> String {
     )
 }
 
+/// Where the peer of `hello` is sent to, as a sentence without its stop.
+fn sent_to(hello: &Hello) -> String {
+    match &hello.endpoint {
+        Some(at) => format!("It is sent to at <code>{}</code>", escaped(at)),
+        None => "It gives no address to be sent to: it sends first, and is answered where \
+                 that came from"
+            .to_owned(),
+    }
+}
+
 /// The part of the page that says who this peer is connected to.
 fn connection(page: &Page) -> Result<String, PageError> {
     let role = page.role;
@@ -536,7 +546,7 @@ fn connection(page: &Page) -> Result<String, PageError> {
     };
     Ok(format!(
         "<section><h2>Connected</h2><p class=\"kept\">This {role} answers to one peer: \
-         <code>{}</code>, which it sends to at <code>{}</code>.</p><p>That peer reads the one \
+         <code>{}</code>. {}.</p><p>That peer reads the one \
          repo this {role} keeps for it, and this {role} reads the one repo that peer keeps \
          for it. It knows of no other peer.</p><p>This {role} is <code>{own}</code>.</p>\
          <p class=\"note\">Disconnect is this {role}'s side only: it forgets that peer, \
@@ -545,7 +555,7 @@ fn connection(page: &Page) -> Result<String, PageError> {
          <form method=\"post\" action=\"/disconnect\"><button class=\"quiet\">Disconnect\
          </button></form></section>",
         escaped(&user.did),
-        escaped(&user.endpoint),
+        sent_to(&user),
     ))
 }
 
@@ -678,7 +688,7 @@ async fn asked_to_connect(
     }
     let body = format!(
         "{}<h1>{name}</h1><section><h2>A Geese peer asks to connect</h2>\
-         <p><code>{}</code></p><p>It is sent to at <code>{}</code>, and you came from \
+         <p><code>{}</code></p><p>{}. You came from \
          <code>{}</code>.</p><p>Check that DID against the one your own Geese shows on its \
          Connect page. If they differ, this did not come from your Geese: do not connect.</p>\
          <p>Connected, that peer reads the one repo this {role} keeps for it, and this {role} \
@@ -688,7 +698,7 @@ async fn asked_to_connect(
          <p><a href=\"/\">No, do not connect</a></p></section></main></body></html>",
         top(&format!("{name}: connect")),
         escaped(&asking.hello.did),
-        escaped(&asking.hello.endpoint),
+        sent_to(&asking.hello),
         escaped(&asking.origin),
     );
     // the button's answer sends the browser back to the dashboard, and

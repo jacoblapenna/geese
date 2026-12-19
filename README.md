@@ -106,7 +106,8 @@ state = "/state"              # this peer's keys and repos
 [tunnel]
 interface = "wg0"
 port = 51820                              # WireGuard, UDP
-endpoint = "me.example.com:51820"         # where the other peers send to
+endpoint = "me.example.com:51820"         # where the other peers send to;
+                                          # the user's peer may leave it out
 serve_port = 2583                         # repos, inside the tunnel only
 
 [peers]                       # your own names for the peers you connect
@@ -250,8 +251,26 @@ and the answers.
 Not in the app yet: setting what a service may do, walking a call back
 to your words, and adding a service. The dashboard still does the first
 two, and the app's peer serves it at its `[dashboard]` address as
-before. The app has not yet been run against peers in containers: their
-pages and tunnel ports are not published to the machine they run on.
+before.
+
+The app's peer needs no port anyone can reach. Leave `endpoint` out of
+its `[tunnel]` and it hands over a hello with no address: it sends first
+to every peer it is connected to, and each answers where that came from.
+A laptop behind a home router is a whole peer this way. Only the user's
+peer may leave it out, because two peers that both wait never meet.
+
+A test runs the app's peer on your machine against a model peer and a
+service peer in containers, each on a Docker network of its own with its
+page and its tunnel port published on your loopback only:
+
+```bash
+tests/app/run.sh
+```
+
+A peer's page listens on loopback, and a container's loopback is not
+your machine's, so in each container one port is carried to the page
+(`socat`, in `tests/app/compose.yml`). That is there because the peer is
+in a container, and a peer on a machine of its own needs none of it.
 
 ## The name
 

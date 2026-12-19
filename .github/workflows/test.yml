@@ -111,6 +111,23 @@ jobs:
       - name: Boot an install from config files, then ask, approve and block
         run: tests/install/run.sh
 
+  app:
+    # The app's own peer, run on the runner with no privilege and no port
+    # anyone can send to first, against a model peer and a service peer
+    # in containers on the kernel's WireGuard. See tests/app/run.sh.
+    name: app
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update && rustc --version
+      - name: Load the kernel's WireGuard
+        run: sudo modprobe wireguard
+      - name: Connect, ask, approve and read the answer from the app's peer
+        run: tests/app/run.sh
+
   page:
     # The dashboard's page is built from page/ and the built files are
     # committed, so that building Geese needs no Node. This builds it again
@@ -138,7 +155,7 @@ jobs:
     # any job above does, and a job added later is covered by adding it to
     # `needs`.
     name: all checks passed
-    needs: [rust, dependencies, tunnel, install, page]
+    needs: [rust, dependencies, tunnel, install, app, page]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:

@@ -118,8 +118,10 @@ pub struct TunnelConfig {
     /// The UDP port WireGuard listens on.
     pub port: u16,
     /// Where other peers send to, as `host:port`: this machine as they
-    /// can reach it. It is in the hello this peer hands over.
-    pub endpoint: String,
+    /// can reach it. It is in the hello this peer hands over. The user's
+    /// peer may give none, when nothing can send to it first: it then
+    /// sends first to every peer it is connected to.
+    pub endpoint: Option<String>,
     /// The TCP port the repos are served on, at this peer's address
     /// inside the tunnel and nowhere else.
     pub serve_port: u16,
@@ -341,16 +343,27 @@ impl Config {
                 file.name
             )));
         }
-        let endpoint = &file.tunnel.endpoint;
-        let port = endpoint
-            .rsplit_once(':')
-            .map(|(host, port)| (host, port.parse::<u16>()));
-        // a port of 0 is no port another peer can send to
-        if !matches!(port, Some((host, Ok(1..))) if !host.is_empty()) {
-            return Err(says(format!(
-                "gives [tunnel] endpoint as {endpoint:?}: it is host:port, where other peers \
-                 send to"
-            )));
+        match &file.tunnel.endpoint {
+            Some(endpoint) => {
+                let port = endpoint
+                    .rsplit_once(':')
+                    .map(|(host, port)| (host, port.parse::<u16>()));
+                // a port of 0 is no port another peer can send to
+                if !matches!(port, Some((host, Ok(1..))) if !host.is_empty()) {
+                    return Err(says(format!(
+                        "gives [tunnel] endpoint as {endpoint:?}: it is host:port, where other \
+                         peers send to"
+                    )));
+                }
+            }
+            // two peers that both wait to be sent to never meet
+            None if file.role != "user" => {
+                return Err(says(
+                    "gives no [tunnel] endpoint: only the user's peer may leave it out, and \
+                     then sends first to every other peer",
+                ));
+            }
+            None => {}
         }
         for (key, port) in [
             ("port", file.tunnel.port),

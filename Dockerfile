@@ -34,12 +34,13 @@ FROM base AS tunnel-test
 COPY --from=build /out/tunnel_pair /usr/local/bin/tunnel_pair
 ENTRYPOINT ["tunnel_pair"]
 
-# For tests/install only, and built only when asked for by name: the peer,
-# with the stand-in MCP server for its service peer to run, and curl to
-# ask the dashboard from inside the user's peer.
+# For tests/install and tests/app only, and built only when asked for by
+# name: the peer, with the stand-in MCP server for its service peer to
+# run, curl to ask the dashboard from inside the user's peer, and socat
+# to carry a container's port to a peer's page (see tests/app/compose.yml).
 FROM base AS install-test
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl \
+ && apt-get install -y --no-install-recommends curl socat \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/geese /out/standin-mcp /usr/local/bin/
 ENTRYPOINT ["geese"]

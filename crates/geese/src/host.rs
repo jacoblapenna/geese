@@ -111,7 +111,7 @@ pub struct Host {
     /// The peers this one reaches out to: each WireGuard key, and where
     /// it is sent to. They are on the interface for this peer's own
     /// reading, and no desk explains them.
-    reached: std::sync::Mutex<BTreeMap<String, String>>,
+    reached: std::sync::Mutex<BTreeMap<String, Option<String>>>,
     /// One change to who is admitted at a time, across every desk: they
     /// share the one interface.
     admitting: Mutex<()>,
@@ -195,7 +195,8 @@ impl Host {
     /// name): put the key on the interface for that peer's own address
     /// and say where to send to. Answers with that peer's address inside
     /// the tunnel. The other peer has to have admitted this one's key,
-    /// or it answers nothing.
+    /// or it answers nothing. A peer that gave no endpoint is not sent
+    /// to until it has sent first.
     ///
     /// The key then stays on the interface whatever the desks say:
     /// evicting that peer as a reader leaves this peer's own way to it
@@ -208,7 +209,12 @@ impl Host {
     /// When the key is not a WireGuard key, the endpoint is not
     /// `host:port`, or the interface refuses. A peer that was not on the
     /// interface before is not left on it.
-    pub async fn reach(&self, wg_public_key: &str, endpoint: &str) -> Result<Ipv6Addr, HostError> {
+    pub async fn reach<'a>(
+        &self,
+        wg_public_key: &str,
+        endpoint: impl Into<Option<&'a str>>,
+    ) -> Result<Ipv6Addr, HostError> {
+        let endpoint = endpoint.into();
         let peer = WireGuardPeer::new(wg_public_key).map_err(AuthzError::from)?;
         let address = peer.tunnel_ip().map_err(AuthzError::from)?;
         let allowed_ips = peer.allowed_ips().map_err(AuthzError::from)?;
@@ -217,18 +223,19 @@ impl Host {
         let _one_at_a_time = self.admitting.lock().await;
         let was_there = self.interface.peers()?.contains_key(wg_public_key);
         self.interface.add_peer(wg_public_key, &allowed_ips)?;
-        if let Err(refused) = self.interface.set_endpoint(wg_public_key, endpoint) {
+        let told = endpoint.map_or(Ok(()), |at| self.interface.set_endpoint(wg_public_key, at));
+        if let Err(refused) = told {
             if !was_there {
                 self.interface.remove_peer(wg_public_key)?;
             }
             return Err(refused.into());
         }
         let mut reached = self.reached.lock().unwrap_or_else(|p| p.into_inner());
-        reached.insert(wg_public_key.to_owned(), endpoint.to_owned());
+        reached.insert(wg_public_key.to_owned(), endpoint.map(str::to_owned));
         Ok(address)
     }
 
-    fn reached(&self) -> BTreeMap<String, String> {
+    fn reached(&self) -> BTreeMap<String, Option<String>> {
         self.reached
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -391,7 +398,9 @@ impl Host {
                 self.interface.add_peer(key, &allowed_ips)?;
                 changed.added.push(key.clone());
             }
-            self.interface.set_endpoint(key, endpoint)?;
+            if let Some(endpoint) = endpoint {
+                self.interface.set_endpoint(key, endpoint)?;
+            }
         }
         let stray = |key: &&String| !wanted.contains_key(*key) && !reached.contains_key(*key);
         for key in held.keys().filter(stray) {

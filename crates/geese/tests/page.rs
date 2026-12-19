@@ -24,7 +24,7 @@ async fn hello(endpoint: &str) -> Hello {
     Hello {
         did: did().await,
         wg_public_key: MemoryWireGuard::new().public_key().unwrap(),
-        endpoint: endpoint.to_owned(),
+        endpoint: Some(endpoint.to_owned()),
         serve_port: 2583,
         repo: did().await,
     }
@@ -494,7 +494,7 @@ async fn a_page_connects_only_a_whole_hello_that_goes_back_to_this_machine() {
 
     // an address no tunnel could be told is no hello, and is said as text
     let sly = Hello {
-        endpoint: "<script>x</script>:1".to_owned(),
+        endpoint: Some("<script>x</script>:1".to_owned()),
         ..user
     };
     let (status, _, html) = page
@@ -503,6 +503,17 @@ async fn a_page_connects_only_a_whole_hello_that_goes_back_to_this_machine() {
     assert_eq!(status, 400);
     assert!(html.contains("not host:port"), "{html}");
     assert!(!html.contains("<script>"), "{html}");
+
+    // a peer with no address to be sent to is asked about as one
+    let waits = Hello {
+        endpoint: None,
+        ..sly
+    };
+    let (status, _, html) = page
+        .get(&format!("/connect?{}", asking(&waits, "abc", back)))
+        .await;
+    assert_eq!(status, 200, "{html}");
+    assert!(html.contains("it sends first"), "{html}");
 
     // what is kept and cannot be read is said to be that
     let file = page._folder.path().join("connected");

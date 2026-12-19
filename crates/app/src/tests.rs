@@ -255,6 +255,116 @@ async fn connect(door: &str, name: &str) {
     moved(browser.get(&back).send().await.unwrap());
 }
 
+/// Wait until the peer shows what `met` looks for.
+async fn until(
+    showing: &mut UnboundedReceiver<Shown>,
+    what: &str,
+    met: &dyn Fn(&Shown) -> bool,
+) -> Shown {
+    let waited = async {
+        loop {
+            let said = showing.recv().await.unwrap();
+            if met(&said) {
+                return said;
+            }
+            if let Shown::Phase(Phase::Stopped(why)) = said {
+                panic!("{what}: the peer stopped: {why}");
+            }
+        }
+    };
+    match tokio::time::timeout(Duration::from_secs(120), waited).await {
+        Ok(said) => said,
+        Err(_) => panic!("waited too long for {what}"),
+    }
+}
+
+/// A look at the running peer in which `met` holds.
+async fn look(
+    showing: &mut UnboundedReceiver<Shown>,
+    what: &str,
+    met: &dyn Fn(&Look) -> bool,
+) -> Look {
+    let running = |said: &Shown| matches!(said, Shown::Phase(Phase::Running(look)) if met(look));
+    match until(showing, what, &running).await {
+        Shown::Phase(Phase::Running(look)) => look,
+        _ => unreachable!(),
+    }
+}
+
+/// The app's peer on this machine, with a model peer and a service peer
+/// in containers on the kernel's WireGuard. Run by `tests/app/run.sh`,
+/// which starts the containers.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the containers tests/app/run.sh starts"]
+async fn the_app_runs_against_peers_in_containers() {
+    let folder = tempfile::tempdir().unwrap();
+    let written = include_str!("../../../tests/app/me.toml");
+    let config = folder.path().join("me.toml");
+    let state = folder.path().to_str().unwrap();
+    std::fs::write(&config, written.replace("STATE", state)).unwrap();
+    let (shown, mut showing) = mpsc::unbounded_channel();
+    let show: Show = Arc::new(move |said| drop(shown.send(said)));
+    let (tell, told) = mpsc::unbounded_channel();
+    work::start(Ok(config), show, told);
+
+    let door = |said: &Shown| matches!(said, Shown::Phase(Phase::Connecting { .. }));
+    let Shown::Phase(Phase::Connecting { door, .. }) = until(&mut showing, "the door", &door).await
+    else {
+        unreachable!()
+    };
+    connect(&door, "model").await;
+    connect(&door, "standin").await;
+    // the service's tools were read through the tunnel
+    look(&mut showing, "the service", &|look| {
+        !look.services.is_empty()
+    })
+    .await;
+
+    // rules are not yet signed in the window: they are put at the door
+    let rules = r#"{"tools": [{"name": "echo", "mode": "ask"}], "otherwise": "block"}"#;
+    let put = reqwest::Client::new()
+        .put(format!("http://{door}/api/services/standin/rules"))
+        .header("content-type", "application/json")
+        .body(rules);
+    assert!(put.send().await.unwrap().status().is_success());
+
+    // a call made before the service has read the rules is refused, so
+    // ask until one waits for the user
+    let words = r#"Please echo {"text": "honk"} for me."#;
+    let mut asked = 0;
+    let call = loop {
+        tell.send(Tell::Ask(words.to_owned())).unwrap();
+        asked += 1;
+        let settled = |look: &Look| {
+            let calls = &look
+                .asks
+                .first()
+                .filter(|_| look.asks.len() == asked)?
+                .calls;
+            calls
+                .iter()
+                .find(|call| call.needs_you || call.refusal.is_some())
+                .cloned()
+        };
+        let seen = look(&mut showing, "a call", &|look| settled(look).is_some()).await;
+        if let Some(call) = settled(&seen).filter(|call| call.needs_you) {
+            break call;
+        }
+    };
+    assert_eq!(
+        (call.service.as_str(), call.tool.as_str()),
+        ("standin", "echo")
+    );
+    let decide = Tell::Decide {
+        service: call.service,
+        call: call.call,
+        approved: true,
+    };
+    tell.send(decide).unwrap();
+    let answered = |look: &Look| look.asks[0].answer.as_deref() == Some("The tool said: honk");
+    look(&mut showing, "the answer", &answered).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_peer_connects_its_model_over_a_tunnel_and_answers_what_is_asked() {
     let folder = tempfile::tempdir().unwrap();
@@ -290,36 +400,24 @@ async fn the_peer_connects_its_model_over_a_tunnel_and_answers_what_is_asked() {
         at("archive")
     );
     let config = folder.path().join("me.toml");
-    std::fs::write(&config, written("me", "user", free(), &rest)).unwrap();
+    // nothing can send to the app first: it gives no endpoint, and sends
+    // first
+    let (port, mine) = (free(), written("me", "user", 0, &rest));
+    let mine = mine.replace("endpoint = \"127.0.0.1:0\"\n", "");
+    std::fs::write(&config, mine.replace("port = 0", &format!("port = {port}"))).unwrap();
     let (shown, mut showing) = mpsc::unbounded_channel();
     let show: Show = Arc::new(move |said| drop(shown.send(said)));
     let (tell, told) = mpsc::unbounded_channel();
     work::start(Ok(config), show, told);
-    let mut until = async |what: &str, met: &dyn Fn(&Shown) -> bool| {
-        let waited = async {
-            loop {
-                let said = showing.recv().await.unwrap();
-                if met(&said) {
-                    return said;
-                }
-                if let Shown::Phase(Phase::Stopped(why)) = said {
-                    panic!("{what}: the peer stopped: {why}");
-                }
-            }
-        };
-        match tokio::time::timeout(Duration::from_secs(60), waited).await {
-            Ok(said) => said,
-            Err(_) => panic!("waited too long for {what}"),
-        }
-    };
-
     let waiting = |said: &Shown| matches!(said, Shown::Phase(Phase::Connecting { seats, .. }) if !seats[0].connected);
-    let Shown::Phase(Phase::Connecting { door, seats }) = until("the door", &waiting).await else {
+    let Shown::Phase(Phase::Connecting { door, seats }) =
+        until(&mut showing, "the door", &waiting).await
+    else {
         unreachable!()
     };
     assert_eq!((seats[0].name.as_str(), seats[0].role), ("model", "model"));
     connect(&door, "model").await;
-    until("the peer to run", &|said| {
+    until(&mut showing, "the peer to run", &|said| {
         matches!(said, Shown::Phase(Phase::Running(_)))
     })
     .await;
@@ -332,7 +430,7 @@ async fn the_peer_connects_its_model_over_a_tunnel_and_answers_what_is_asked() {
         let asked = look.asks.first();
         asked.is_some_and(|ask| ask.words == "hello" && ask.answer.is_some())
     };
-    until("an answer", &answered).await;
+    until(&mut showing, "an answer", &answered).await;
 
     // what cannot be done is said, and the peer goes on
     let nothing = Named {
@@ -345,10 +443,13 @@ async fn the_peer_connects_its_model_over_a_tunnel_and_answers_what_is_asked() {
         approved: true,
     };
     tell.send(decide).unwrap();
-    until("a refusal", &|said| matches!(said, Shown::Refused(..))).await;
+    until(&mut showing, "a refusal", &|said| {
+        matches!(said, Shown::Refused(..))
+    })
+    .await;
 
     // the window closing is the peer stopping
     drop(tell);
     let closed = |said: &Shown| matches!(said, Shown::Phase(Phase::Stopped(why)) if why == "the window closed");
-    until("the peer to stop", &closed).await;
+    until(&mut showing, "the peer to stop", &closed).await;
 }

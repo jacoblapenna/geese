@@ -670,7 +670,9 @@ impl Seat {
         say(&format!("connected to {name:?}, the {role}: {}", peer.did));
         // this peer reads a repo of that one: its tunnel has to know
         // where to send to
-        self.host.reach(&peer.wg_public_key, &peer.endpoint).await?;
+        self.host
+            .reach(&peer.wg_public_key, peer.endpoint.as_deref())
+            .await?;
         Ok(peer)
     }
 
@@ -767,7 +769,9 @@ impl Seat {
     ) -> Result<Infallible, PeerError> {
         // this peer reads a repo of that one: its tunnel has to know
         // where to send to
-        self.host.reach(&user.wg_public_key, &user.endpoint).await?;
+        self.host
+            .reach(&user.wg_public_key, user.endpoint.as_deref())
+            .await?;
         let desk = self.desk(job.desk(), &[user]).await?;
         // the one repo this peer reads: what the user's peer wrote for
         // it

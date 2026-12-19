@@ -111,7 +111,8 @@ async fn read_the_desk(
         Ok(_) => say(&format!("LAN OPEN at {lan}")),
         Err(refused) => say(&format!("LAN refused at {lan}: {refused}")),
     }
-    host.reach(&key, &text(&producer, "endpoint")?).await?;
+    host.reach(&key, text(&producer, "endpoint")?.as_str())
+        .await?;
 
     let pace = Pace {
         first: Duration::from_secs(1),

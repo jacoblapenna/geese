@@ -345,7 +345,7 @@ async fn three_config_files_make_an_install_that_answers() {
         assert!(none.contains("keeps no desk"), "{none}");
     }
     let hello = tool.peer.hello("service").unwrap();
-    assert_eq!(hello.endpoint, "standin.example.com:51820");
+    assert_eq!(hello.endpoint.as_deref(), Some("standin.example.com:51820"));
     assert!(format!("{:?}", tool.peer).contains("standin"));
     // nothing is shared: a peer's folder holds nothing of another's yet
     assert!(!at.join("me/connected").exists());
@@ -881,7 +881,7 @@ fn a_running_peer_reads_inside_the_tunnel() {
     let mut hello = Hello {
         did: peer.did.clone(),
         wg_public_key: peer.wg_public_key,
-        endpoint: "time.example.com:51820".to_owned(),
+        endpoint: Some("time.example.com:51820".to_owned()),
         serve_port: 2583,
         repo: peer.did,
     };
