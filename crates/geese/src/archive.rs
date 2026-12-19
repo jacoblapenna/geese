@@ -99,6 +99,10 @@ struct Inner {
     folder: PathBuf,
     /// Records a peer announced whose proof did not hold.
     unproved: AtomicU64,
+    /// Held for the whole of a write: what is put back when a proof
+    /// cannot be filed is what was there just before, and no other
+    /// write through this archive came between.
+    writing: tokio::sync::Mutex<()>,
 }
 
 /// A folder of proofs. See the [module](self). Cloning it is another
@@ -138,6 +142,7 @@ impl Archive {
         Ok(Archive(Arc::new(Inner {
             folder: folder.to_owned(),
             unproved: AtomicU64::new(0),
+            writing: tokio::sync::Mutex::new(()),
         })))
     }
 
@@ -168,8 +173,10 @@ impl Archive {
     /// cannot be filed, what was at the path before is put back: the
     /// earlier record, or nothing. For the moment between the two the
     /// record was live, and a peer that read it then may have acted on
-    /// it. The caller sees that one such write runs at a time for a
-    /// path.
+    /// it. One write runs at a time through an archive, so what is put
+    /// back is never an older record over a newer one. A repo written
+    /// some other way at the same moment is not covered: every writer
+    /// of a filed record goes through here.
     ///
     /// # Errors
     ///
@@ -182,6 +189,7 @@ impl Archive {
         rkey: &str,
         record: Value,
     ) -> Result<(), WriteError> {
+        let _one_at_a_time = self.0.writing.lock().await;
         let before = desk.repo().await.get_record(nsid, rkey)?;
         desk.put_record(nsid, rkey, record).await?;
         let filed = async {
