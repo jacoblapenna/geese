@@ -682,6 +682,42 @@ async fn work_that_keeps_proposing_calls_is_stopped_at_the_limit() {
         "the model was asked 1 times and was still proposing calls"
     );
     assert_eq!(cast.asked().await.len(), 1);
+    // a call made now could never be answered to the model: none is
+    assert!(cast.calls(0).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_limit_lowered_while_stopped_holds_for_rounds_already_asked() {
+    let cast = Cast::new(&["standin"]).await;
+    cast.rules(&[("echo", MODE_ALLOW)]).await;
+    let _services = cast.start_services().await;
+    let concierge = cast.start_concierge();
+    let ask = cast.ask(WORDS).await;
+    let (first, _) = cast.first_request().await;
+    cast.propose(&first, &says(&first, "calls", &[("a", "echo")]))
+        .await;
+    let asked = wait_for("a second request", async || {
+        let asked = cast.asked().await;
+        (asked.len() == 2).then_some(asked)
+    })
+    .await;
+    drop(concierge);
+
+    // the model proposes again, and the concierge comes back allowed to
+    // ask once
+    let (second, _) = &asked[1];
+    cast.propose(second, &says(second, "calls", &[("b", "echo")]))
+        .await;
+    let concierge = cast.concierge().with_rounds(1);
+    let _concierge = Running(tokio::spawn(concierge.run()));
+
+    let work = cast.ended(&ask).await;
+    assert_eq!(work.state, STATE_STOPPED);
+    assert_eq!(
+        work.detail,
+        "the model was asked 2 times and was still proposing calls"
+    );
+    assert_eq!(cast.calls(0).await.len(), 1);
 }
 
 #[tokio::test]

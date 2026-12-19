@@ -434,7 +434,9 @@ impl Record for InferenceRequest {
         }
         let carries = !(self.results.is_empty() && self.refusals.is_empty());
         if carries && self.after.is_none() {
-            return Err("results answer a proposal's calls: name it in `after`".to_owned());
+            return Err(
+                "results and refusals answer a proposal's calls: name it in `after`".to_owned(),
+            );
         }
         let mut names = HashSet::new();
         for offered in &self.tools {

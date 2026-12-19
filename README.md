@@ -105,9 +105,10 @@ the records hold it, and writes the model's proposal as a signed record
 that runs nothing. It speaks to any endpoint with the chat completions
 protocol, a local model served by Ollama or llama.cpp included, and to a
 rule-following stand-in that needs no model at all. The concierge is
-built too: it reads the user's asks, asks the model, writes a call for
-each tool call the model proposes, carries the results and the refusals
-back to the model, and says in a record how each ask stands. It keeps no
+built too: it reads the user's asks, asks the model, checks that every
+tool call the model proposes is for a tool it was shown, and only then
+writes a call for each. It carries the results and the refusals back to
+the model, and says in a record how each ask stands. It keeps no
 state of its own, so it can be stopped and started in the middle of
 anything. In the tests an ask becomes an answer across four peers, and
 the call made on the way walks back to the words. What is not built yet

@@ -263,6 +263,10 @@ impl Concierge {
     /// Look at every ask once, and move its work on as far as it goes.
     async fn pass(&mut self) -> Result<(), ConciergeError> {
         let mut written = self.written().await?;
+        // every ask record the user's repo holds, read or not: an ask
+        // is taken back when its record is gone, and not when it cannot
+        // be read
+        let mut there = HashSet::new();
         let (held, asked) = {
             let asks = self.asks.read().await;
             let prefix = format!("{}/", Ask::NSID);
@@ -272,6 +276,7 @@ impl Concierge {
                     uri: format!("at://{}/{path}", asks.did()),
                     cid: cid.to_string(),
                 };
+                there.insert(named.key());
                 // a record that is no ask is nothing to work on
                 let ask = asks.get_record(Ask::NSID, rkey).ok()??;
                 Some((named, Ask::read(&ask).ok()?))
@@ -294,7 +299,6 @@ impl Concierge {
         // before that repo has been read: an empty copy is not an empty
         // repo
         if held {
-            let there: HashSet<String> = asked.iter().map(|(named, _)| named.key()).collect();
             let gone = written
                 .works
                 .iter()
@@ -590,6 +594,13 @@ impl Concierge {
         asked: usize,
         written: &mut Written,
     ) -> Result<Stands, ConciergeError> {
+        // the model cannot be asked again past the limit, so calls made
+        // now would be answered to nobody: none is made
+        if asked >= self.rounds {
+            return Ok(Stands::Stopped(format!(
+                "the model was asked {asked} times and was still proposing calls"
+            )));
+        }
         // every call is checked before any is made: a proposal that
         // asks for one thing it may not have gets nothing
         let mut wanted = Vec::new();
@@ -675,11 +686,6 @@ impl Concierge {
             let all = proposed.calls.len();
             return Ok(Stands::Working(format!(
                 "waiting on {waiting} of {all} calls to be answered"
-            )));
-        }
-        if asked >= self.rounds {
-            return Ok(Stands::Stopped(format!(
-                "the model was asked {asked} times and was still proposing calls"
             )));
         }
         self.ask_model(
