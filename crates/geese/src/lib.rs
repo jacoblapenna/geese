@@ -31,6 +31,7 @@ pub mod service;
 pub mod shelf;
 pub mod tunnel;
 pub mod user;
+pub mod userspace;
 pub mod watch;
 
 /// The namespace of every record type Geese defines, in every install.

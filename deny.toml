@@ -14,6 +14,9 @@ yanked = "deny"
 # permissive licenses only: Geese is MIT, and nothing it links may ask more
 # of whoever runs it
 allow = [
+    # smoltcp, the TCP/IP stack of a tunnel run inside the process: as
+    # free as a licence gets.
+    "0BSD",
     "Apache-2.0",
     "BSD-2-Clause",
     "BSD-3-Clause",
@@ -21,6 +24,10 @@ allow = [
     "ISC",
     "MIT",
     "MIT-0",
+    # gotatun, the WireGuard of that tunnel. Copyleft file by file: its
+    # own files stay under it and are used unchanged, and nothing of
+    # Geese's is touched by it.
+    "MPL-2.0",
     "Unicode-3.0",
     "Unlicense",
     "Zlib",

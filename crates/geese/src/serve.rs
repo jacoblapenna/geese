@@ -12,11 +12,14 @@
 
 use std::net::SocketAddr;
 
+use axum::extract::connect_info::Connected;
+use axum::serve::{IncomingStream, Listener, ListenerExt};
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use crate::host::Host;
+use crate::userspace::Userspace;
 
 /// Why a peer could not be served.
 #[derive(Debug, Error)]
@@ -76,6 +79,38 @@ pub async fn serve(host: &Host, at: SocketAddr) -> Result<Serving, ServeError> {
     let listen = |source| ServeError::Listen { at, source };
     let listener = TcpListener::bind(at).await.map_err(listen)?;
     let at = listener.local_addr().map_err(listen)?;
+    Ok(Serving {
+        at,
+        task: carry(host, listener),
+    })
+}
+
+/// Serve every repo of `host` on `port` of a tunnel run in this process.
+///
+/// # Errors
+///
+/// When the tunnel cannot listen on the port.
+pub async fn serve_inside(
+    host: &Host,
+    tunnel: &Userspace,
+    port: u16,
+) -> Result<Serving, ServeError> {
+    let at = SocketAddr::new(tunnel.address().into(), port);
+    let listener = tunnel
+        .listen(port)
+        .await
+        .map_err(|source| ServeError::Listen { at, source })?;
+    // tapped so that axum hands each request the address its connection
+    // came from, as it does by itself for a socket of the kernel's
+    let task = carry(host, listener.tap_io(|_| {}));
+    Ok(Serving { at, task })
+}
+
+fn carry<L>(host: &Host, listener: L) -> JoinHandle<()>
+where
+    L: Listener<Addr = SocketAddr>,
+    SocketAddr: for<'a> Connected<IncomingStream<'a, L>>,
+{
     // with the caller's address: without it the doorman is told nothing
     // about who is asking, and refuses every gated repo
     let service = host
@@ -83,10 +118,9 @@ pub async fn serve(host: &Host, at: SocketAddr) -> Result<Serving, ServeError> {
         .clone()
         .router()
         .into_make_service_with_connect_info::<SocketAddr>();
-    let task = tokio::spawn(async move {
+    tokio::spawn(async move {
         // it ends when the task is aborted; a listener that fails by
         // itself has nothing left to serve
         let _ = axum::serve(listener, service).await;
-    });
-    Ok(Serving { at, task })
+    })
 }

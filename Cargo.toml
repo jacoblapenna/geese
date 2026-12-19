@@ -27,6 +27,15 @@ axum = { version = "0.8", default-features = false, features = ["tokio", "http1"
 tower = { version = "0.5", default-features = false, features = ["util"] }
 # The same HTTP client FastATP fetches repos with, for a model's endpoint.
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+# A tunnel inside the process: WireGuard itself, a TCP/IP stack for what
+# it carries, and that stack's sockets as tokio ones.
+gotatun = { version = "0.11", features = ["device"] }
+tokio-smoltcp = { version = "0.7", default-features = false, features = ["proto-ipv4", "proto-ipv6"] }
+ipnetwork = "0.21"
+base64 = "0.22"
+getrandom = "0.4"
+futures-core = "0.3"
+futures-sink = "0.3"
 
 [workspace.lints.rust]
 # No unsafe code anywhere in Geese: `forbid` cannot be switched back on by an
