@@ -489,3 +489,83 @@ async fn the_dashboard_is_served_to_this_machine_and_nowhere_else() {
     let unread = Dashboard::new(cast.me.clone(), views(&cast, &[])).unwrap_err();
     assert!(unread.to_string().contains("\"standin\""), "{unread}");
 }
+
+#[tokio::test]
+async fn the_page_is_served_whole_and_may_load_only_itself() {
+    let cast = Cast::new(&[]).await;
+    let (serving, base) = cast.dashboard().await;
+    let client = reqwest::Client::new();
+    let fetch = async |path: &str| {
+        let answer = client.get(format!("{base}{path}")).send().await.unwrap();
+        let header = |name: &str| {
+            let value = answer.headers().get(name);
+            value.map(|value| value.to_str().unwrap().to_owned())
+        };
+        let (kind, policy) = (header("content-type"), header("content-security-policy"));
+        let rest = (header("x-content-type-options"), header("cache-control"));
+        let status = answer.status().as_u16();
+        (status, kind, policy, rest, answer.text().await.unwrap())
+    };
+
+    let (status, kind, policy, rest, html) = fetch("/").await;
+    assert_eq!(status, 200);
+    assert_eq!(kind.as_deref(), Some("text/html; charset=utf-8"));
+    assert_eq!(rest.0.as_deref(), Some("nosniff"));
+    assert_eq!(rest.1.as_deref(), Some("no-cache"));
+    // only its own files, only this interface, nothing inline, no frame
+    let policy = policy.unwrap();
+    for part in [
+        "default-src 'none'",
+        "script-src 'self'",
+        "style-src 'self'",
+        "connect-src 'self'",
+        "frame-ancestors 'none'",
+    ] {
+        assert!(policy.contains(part), "{policy}");
+    }
+    assert!(!policy.contains("unsafe"), "{policy}");
+    assert!(html.contains("<div id=\"app\">"), "{html}");
+    // the policy would stop these; the page does not rely on it
+    assert!(!html.contains("style="), "{html}");
+    assert!(
+        !html.contains("http://") && !html.contains("https://"),
+        "{html}"
+    );
+
+    // every file the page names is served, as what it is
+    let named = |attribute: &str| -> Vec<String> {
+        let marker = format!("{attribute}=\"");
+        let found = html.split(marker.as_str()).skip(1);
+        let found = found.map(|rest| rest.split('"').next().unwrap());
+        found
+            .map(|path| path.trim_start_matches('.').to_owned())
+            .collect()
+    };
+    let (scripts, links) = (named("src"), named("href"));
+    assert_eq!(scripts, ["/app.js"]);
+    assert_eq!(links, ["/favicon.svg", "/app.css"]);
+    for (path, is) in [
+        ("/app.js", "text/javascript; charset=utf-8"),
+        ("/app.css", "text/css; charset=utf-8"),
+        ("/favicon.svg", "image/svg+xml"),
+        ("/lockup-dark.svg", "image/svg+xml"),
+        ("/lockup-light.svg", "image/svg+xml"),
+    ] {
+        let (status, kind, policy, _, body) = fetch(path).await;
+        assert_eq!((status, kind.as_deref()), (200, Some(is)), "{path}");
+        assert!(policy.is_some(), "{path}");
+        assert!(!body.is_empty(), "{path}");
+    }
+    // the script talks to this interface by relative paths alone
+    let (_, _, _, _, script) = fetch("/app.js").await;
+    assert!(script.contains("./api/state"));
+    assert_eq!(fetch("/app.js.map").await.0, 404);
+    assert_eq!(fetch("/../Cargo.toml").await.0, 404);
+
+    // and it is guarded as the interface is: by another name, refused
+    let port = serving.at().port();
+    let other = client
+        .get(&base)
+        .header("host", format!("example.com:{port}"));
+    assert_eq!(other.send().await.unwrap().status().as_u16(), 403);
+}

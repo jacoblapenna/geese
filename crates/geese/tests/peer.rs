@@ -126,7 +126,8 @@ fn standin() -> String {
 fn user(folder: &Path, services: &[&str]) -> Config {
     let rest = format!(
         "[peers]\nconcierge = \"concierge\"\nmodel = \"model\"\nservices = {services:?}\n\n\
-         [dashboard]\nlisten = \"127.0.0.1:0\"\narchive = {:?}\n",
+         [dashboard]\nlisten = \"127.0.0.1:{}\"\narchive = {:?}\n",
+        std::env::var("GEESE_PAGE_PORT").unwrap_or_else(|_| "0".to_owned()),
         folder.join("archive").to_str().unwrap()
     );
     config(folder, "me", "user", &rest)
@@ -479,4 +480,33 @@ fn a_running_peer_reads_inside_the_tunnel() {
         panic!("a source for no key");
     };
     assert!(matches!(why, PeerError::Tunnel(_)), "{why}");
+}
+
+/// For working on the page: a whole install in this process, with the
+/// stand-in model and server, left running with the dashboard on a port
+/// you name. Not run with the other tests.
+///
+/// ```bash
+/// GEESE_PAGE_PORT=8080 cargo test -p geese --test peer -- --ignored --nocapture
+/// ```
+#[tokio::test]
+#[ignore = "runs until it is stopped: for looking at the page in a browser"]
+async fn an_install_to_look_at() {
+    let folder = tempfile::tempdir().unwrap();
+    let at = folder.path();
+    let servers = Servers::default();
+    let me = stand(&servers, user(at, &["standin"])).await;
+    let desk = stand(&servers, concierge(at, &["standin"])).await;
+    let thinker = stand(&servers, model(at)).await;
+    let tool = stand(&servers, service(at, "standin", &standin())).await;
+    let (me, desk, thinker, tool) =
+        tokio::join!(me.start(), desk.start(), thinker.start(), tool.start());
+    let running = (
+        me.unwrap().0,
+        desk.unwrap(),
+        thinker.unwrap(),
+        tool.unwrap(),
+    );
+    println!("the page is at http://{}", running.0.dashboard().unwrap());
+    std::future::pending::<()>().await;
 }

@@ -152,14 +152,21 @@ Both need Docker with Compose and a Linux kernel with WireGuard, and the
 first needs `jq`. The containers, their networks and their volumes are
 removed when a test is done; the images it built stay in Docker.
 
-What a user does today, they do through a small JSON interface on the
-user's peer, served to the machine it runs on and to nothing else: ask,
-take back, sign a service's rules or delete them (which stops the
-service), approve or deny one call, and walk a call back. It checks that
-a request is for its own address and from its own page, because loopback
-is every page open in the browser. What is not built yet is the page
-itself, the login page a service peer serves for an MCP server that
-wants one, and `geese add` with the one command that starts it all. The
+What a user does, they do on a page the user's peer serves, to the
+machine it runs on and to nothing else: ask, take an ask back, set each
+tool of a service to run, ask each time or never and sign that, stop a
+service by deleting its rules, approve or deny one call by signing it,
+read the answer, and walk any call back to the words that asked for it.
+The page holds no key. Each button is a request to a small JSON
+interface on the same peer, which signs. The peer checks that a request
+is for its own address and from its own page, because loopback is every
+page open in the browser, and the page is sent with a policy that lets
+it load only its own files. It is built into the `geese` binary:
+nothing is fetched from anywhere, and no Node runs. What is not built
+yet is the login page a service peer serves for an MCP server that
+wants one, and `geese add` with the one command that starts it all;
+until then the page is reached from inside the user's peer's own
+machine or container. The
 model peer speaks to any endpoint with the chat completions protocol, a
 local model served by Ollama or llama.cpp included. A small MCP server
 with harmless tools and no login (`standin-mcp`) is built beside `geese`

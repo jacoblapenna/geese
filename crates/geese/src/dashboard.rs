@@ -1,5 +1,5 @@
-//! The dashboard's side of the user's peer: a small JSON interface, on
-//! loopback only.
+//! The dashboard, served by the user's peer: a page and the small JSON
+//! interface it talks to, on loopback only.
 //!
 //! The page a user looks at is a face on the user's peer. It holds no
 //! key. Everything it shows is read from repos the user's peer holds or
@@ -7,6 +7,7 @@
 //!
 //! | Request | What it does |
 //! | --- | --- |
+//! | `GET /` | The page: static files built into this program. |
 //! | `GET /api/state` | Everything to show: asks and how each stands, the calls made for them, the services and their rules, and whether each peer is being read. |
 //! | `POST /api/asks` | Sign an ask. |
 //! | `DELETE /api/asks/{key}` | Take an ask back. |
@@ -25,6 +26,13 @@
 //! - An `Origin` header, when a browser sends one, is this interface's
 //!   own. And a request that carries anything carries JSON, which a
 //!   page from elsewhere cannot send without the browser asking first.
+//!
+//! The page itself is a handful of static files, built from `page/` at
+//! the root of the repository and compiled into this program, so
+//! nothing is fetched from anywhere and no other runtime is needed. It
+//! is sent with a content security policy that lets it load only its
+//! own files and talk only to this interface: no inline script, no
+//! other origin, no frame around it.
 //!
 //! There is no login. On loopback one would add nothing: whoever is on
 //! the machine holds the disk the key is on.
@@ -157,6 +165,62 @@ impl From<UserError> for Refused {
         };
         Refused::new(status, error.to_string())
     }
+}
+
+/// The page, as `page/` builds it: each file's path, its kind and its
+/// bytes. The files are committed, and CI rebuilds them and fails if
+/// they differ, so the page in the binary is the one in the source.
+const PAGE: [(&str, &str, &[u8]); 6] = [
+    (
+        "/",
+        "text/html; charset=utf-8",
+        include_bytes!("../page/index.html"),
+    ),
+    (
+        "/app.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../page/app.js"),
+    ),
+    (
+        "/app.css",
+        "text/css; charset=utf-8",
+        include_bytes!("../page/app.css"),
+    ),
+    (
+        "/favicon.svg",
+        "image/svg+xml",
+        include_bytes!("../page/favicon.svg"),
+    ),
+    (
+        "/lockup-dark.svg",
+        "image/svg+xml",
+        include_bytes!("../page/lockup-dark.svg"),
+    ),
+    (
+        "/lockup-light.svg",
+        "image/svg+xml",
+        include_bytes!("../page/lockup-light.svg"),
+    ),
+];
+
+/// What the page may do, enforced by the browser: load its own files,
+/// talk to this interface, and nothing else. No inline script or style,
+/// no other origin, nothing framing it.
+const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
+                      connect-src 'self'; base-uri 'none'; form-action 'none'; \
+                      frame-ancestors 'none'";
+
+/// One file of the page.
+fn page(kind: &'static str, bytes: &'static [u8]) -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, kind),
+        (header::CONTENT_SECURITY_POLICY, POLICY),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        // the page changes with the program: a browser asks each time
+        (header::CACHE_CONTROL, "no-cache"),
+    ];
+    (headers, bytes).into_response()
 }
 
 fn answer(status: StatusCode, body: &Value) -> Response {
@@ -628,6 +692,9 @@ impl Dashboard {
             .route("/api/services/{name}/rules", delete(drop_rules))
             .route("/api/services/{name}/approvals", post(approve))
             .route("/api/trace", post(trace));
+        let api = PAGE.iter().fold(api, |routes, (path, kind, bytes)| {
+            routes.route(path, get(move || async move { page(kind, bytes) }))
+        });
         // a request is refused for where it comes from before any of it
         // is read, and one that is too long is not read to its end
         api.layer(DefaultBodyLimit::max(BODY_MAX))

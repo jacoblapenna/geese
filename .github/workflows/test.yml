@@ -111,12 +111,34 @@ jobs:
       - name: Boot an install from config files, then ask, approve and block
         run: tests/install/run.sh
 
+  page:
+    # The dashboard's page is built from page/ and the built files are
+    # committed, so that building Geese needs no Node. This builds it again
+    # from the locked packages and fails if what is committed differs.
+    name: page
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.21.0"
+      - name: Install the locked packages, running none of their scripts
+        working-directory: page
+        run: npm ci --ignore-scripts
+      - name: Build the page
+        working-directory: page
+        run: npm run build
+      - name: The committed page is the one the source builds
+        run: git diff --exit-code -- crates/geese/page && test -z "$(git status --porcelain -- crates/geese/page)"
+
   all-checks-passed:
     # The one check the main-branch ruleset needs to require: it fails when
     # any job above does, and a job added later is covered by adding it to
     # `needs`.
     name: all checks passed
-    needs: [rust, dependencies, tunnel, install]
+    needs: [rust, dependencies, tunnel, install, page]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
