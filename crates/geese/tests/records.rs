@@ -9,8 +9,9 @@ use fastatp::dagcbor::Value;
 use fastatp::lexicon::Lexicon;
 use geese::NAMESPACE;
 use geese::records::{
-    Ask, Call, CarriedResult, FINISH_CALLS, FINISH_STOP, InferenceRequest, InferenceResult,
-    JSON_MAX, OfferedTool, ProposedCall, RECORDS, Record, Ref, Tool, ToolResult, cid_of,
+    Ask, Call, CarriedResult, FINISH_CALLS, FINISH_ERROR, FINISH_STOP, InferenceRequest,
+    InferenceResult, JSON_MAX, OfferedTool, ProposedCall, RECORDS, Record, Ref, Tool, ToolResult,
+    cid_of,
 };
 
 const WHEN: &str = "2026-12-18T09:30:00.000Z";
@@ -62,6 +63,7 @@ fn proposal() -> InferenceResult {
             arguments: r#"{"a": 2, "b": 2.0}"#.to_owned(),
         }],
         finish: FINISH_CALLS.to_owned(),
+        error: None,
         created_at: WHEN.to_owned(),
     }
 }
@@ -128,10 +130,12 @@ fn every_type_has_a_lexicon_anyone_can_check_a_record_against() {
     }
     // a tool is kept under a key made from its name and a result under
     // one made from its call; everything else under a TID
-    assert_eq!(docs[1]["defs"]["main"]["key"], "any");
-    assert_eq!(docs[5]["defs"]["main"]["key"], "any");
+    // and a proposal under one made from its request
+    for keyed in [1, 3, 5] {
+        assert_eq!(docs[keyed]["defs"]["main"]["key"], "any");
+    }
     for (at, doc) in docs.iter().enumerate() {
-        if at != 1 && at != 5 {
+        if ![1, 3, 5].contains(&at) {
             assert_eq!(doc["defs"]["main"]["key"], "tid", "{}", RECORDS[at]);
         }
     }
@@ -376,6 +380,7 @@ fn results_are_carried_only_after_a_proposal() {
     let carried = CarriedResult {
         result: named(ToolResult::NSID, "x"),
         call: named(Call::NSID, "c"),
+        id: "call-1".to_owned(),
         answer: r#"{"content": []}"#.to_owned(),
         is_error: false,
     };
@@ -417,6 +422,38 @@ fn a_proposal_finishes_with_calls_when_and_only_when_it_proposes_some() {
         said
     );
     assert!(refused(&unknown).contains(r#"`finish` is "bored""#));
+}
+
+#[test]
+fn a_proposal_that_failed_says_why_and_no_other_does() {
+    let mut failed = proposal();
+    failed.calls.clear();
+    failed.finish = FINISH_ERROR.to_owned();
+    let unexplained = failed.clone();
+    failed.error = Some("the model did not answer".to_owned());
+    let mut empty = failed.clone();
+    empty.error = Some(String::new());
+    let mut explained_success = proposal();
+    explained_success.error = Some("nothing went wrong".to_owned());
+
+    assert_eq!(
+        InferenceResult::read(&failed.record().unwrap()).unwrap(),
+        failed
+    );
+    let rule = "`error` says why when, and only when, `finish` is \"error\"";
+    assert!(refused(&unexplained).ends_with(rule));
+    assert!(refused(&explained_success).ends_with(rule));
+    // and saying nothing is not saying why
+    assert!(refused(&empty).contains("error"));
+}
+
+#[test]
+fn two_results_are_not_carried_for_one_proposed_call() {
+    let result = named(ToolResult::NSID, "x");
+    let mut twice = carrying(result, named(Call::NSID, "c"), r#"{"content": []}"#, false);
+    twice.results.push(twice.results[0].clone());
+
+    assert!(refused(&twice).contains(r#"two carried results answer the proposed call "call-1""#));
 }
 
 #[test]
@@ -477,6 +514,7 @@ fn carrying(result: Ref, call: Ref, answer: &str, is_error: bool) -> InferenceRe
     followed.results.push(CarriedResult {
         result,
         call,
+        id: "call-1".to_owned(),
         answer: answer.to_owned(),
         is_error,
     });

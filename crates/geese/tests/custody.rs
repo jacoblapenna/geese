@@ -306,6 +306,26 @@ async fn a_result_shown_for_another_call_is_refused() {
 }
 
 #[tokio::test]
+async fn a_result_shown_as_the_answer_to_another_call_is_refused() {
+    let w = work().await;
+    // the right result of the right call, under another call's id
+    let carried = CarriedResult {
+        id: "call-7".to_owned(),
+        ..w.carried()
+    };
+    let request = followup(&w, carried);
+    let (w, call) = second_round(w, &request).await;
+
+    let why = refusal(&w, &call).await;
+
+    assert_eq!(
+        why,
+        "round 1 back: a result was shown to the model as the answer to \"call-7\", and it \
+         answers \"call-1\""
+    );
+}
+
+#[tokio::test]
 async fn a_result_from_another_proposals_call_is_refused() {
     let mut w = work().await;
     // another proposal, a call of it, and that call's result

@@ -87,7 +87,8 @@ key. A new folder is a new peer. The folder holds the peer's key: git ignores
 any folder named `state`, so keep peers under one or outside the checkout.
 
 The rest of what is built is a library with tests, not yet reachable from
-the command line: the records and the walk from any tool call back to the
+the `geese` command (one piece has an example program to run by hand,
+below): the records and the walk from any tool call back to the
 words that asked for it, the user's rules and signed approvals, a peer's
 desks (a repo and key for each audience, with readers as signed records),
 a verified copy of another peer's repo that recovers by itself, and the
@@ -98,9 +99,14 @@ said whole), and the service peer itself: it publishes a server's tools
 as records, runs a call only when the user's rules as they stand allow
 it, and ends every call it decides in one signed record, a result or a
 refusal. Change `allow` to `block` in the rules, or delete them, and the
-next call is refused. A small MCP server with harmless tools and no login
-(`standin-mcp`) is built beside `geese` for tests and for trying things
-with nothing to sign up for.
+next call is refused. The model peer is built the same way: it reads
+requests from the concierge's repo, shows the model the conversation as
+the records hold it, and writes the model's proposal as a signed record
+that runs nothing. It speaks to any endpoint with the chat completions
+protocol, a local model served by Ollama or llama.cpp included, and to a
+rule-following stand-in that needs no model at all. A small MCP server
+with harmless tools and no login (`standin-mcp`) is built beside `geese`
+for tests and for trying things with nothing to sign up for.
 [FINDINGS.md](FINDINGS.md) says what each of those showed.
 
 One thing does run end to end, in containers: three peers on a real
@@ -114,6 +120,17 @@ tests/tunnel/run.sh
 It needs Docker with Compose and a Linux kernel with WireGuard. The
 containers, their network and their volume are removed when it is done;
 the image it built stays in Docker.
+
+To see whether a model you run proposes tool calls, before any peer is
+put in front of it, ask it by hand. Put your own endpoint and model in
+place of the two below (for a model served on the same machine, that
+machine's own address and the port its server listens on). Nothing is
+run, because a proposal is only a proposal:
+
+```bash
+cargo run -p geese --example try_model -- \
+    https://example.com/v1 your-model "Use the echo tool to say honk."
+```
 
 ## The name
 

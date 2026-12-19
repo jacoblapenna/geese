@@ -130,6 +130,7 @@ impl Work {
                 arguments: ARGUMENTS.to_owned(),
             }],
             finish: FINISH_CALLS.to_owned(),
+            error: None,
             created_at: now(),
         }
     }
@@ -149,6 +150,7 @@ impl Work {
         CarriedResult {
             result: self.named("result"),
             call: self.named("call"),
+            id: "call-1".to_owned(),
             answer: ANSWER.to_owned(),
             is_error: false,
         }

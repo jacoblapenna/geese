@@ -255,6 +255,13 @@ fn earlier(records: &Records, last: &InferenceRequest) -> Result<usize, Broken> 
             }
             let named = format!("{step}: an answered call");
             check_call(records, &answered, &before, &prior, &named)?;
+            if answered.id != carried.id {
+                return Err(Broken(format!(
+                    "{step}: a result was shown to the model as the answer to {:?}, and it \
+                     answers {:?}",
+                    carried.id, answered.id
+                )));
+            }
         }
         if prior.said != request.said || prior.words != request.words {
             return Err(Broken(format!(
