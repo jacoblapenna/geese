@@ -439,8 +439,8 @@ user's main repo. Connecting grants nothing.
 
 ### A peer needs no privilege, because its tunnel is a signature check
 
-**Built** (`geese::userspace`), not yet used by a running peer: the
-user's peer as a native app will stand on it.
+**Built** (`geese::userspace`), and what the user's peer stands on when
+it is the app (`geese-app`).
 
 FastATP asks one thing of a tunnel: that a connection can be traced to
 the key that made it. Nothing in that needs the kernel. `Userspace` is
@@ -460,7 +460,9 @@ process, so there is nothing a tunnel would prove.
 A test stands two such peers on loopback UDP: one admits the other to a
 desk, the other reads it through FastATP's own source, a peer admitted
 with an address that is not its own is not heard, and eviction ends the
-reading.
+reading. Another runs the app's own peer and a model peer in one test
+process, each on its own tunnel: they are connected, an ask is made and
+an answer comes back, with nothing privileged and nothing installed.
 
 ## Workarounds
 

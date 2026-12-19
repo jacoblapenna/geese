@@ -30,6 +30,10 @@ allow = [
     # own files stay under it and are used unchanged, and nothing of
     # Geese's is touched by it.
     "MPL-2.0",
+    # the typefaces Rune carries for the app's windows. It covers the
+    # font files alone and asks that their licence goes wherever they
+    # do: nothing of Geese's own is under it.
+    "OFL-1.1",
     "Unicode-3.0",
     "Unlicense",
     "Zlib",
@@ -39,8 +43,13 @@ confidence-threshold = 0.9
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
+# the app depends on Geese's own library by path and on Rune by commit,
+# neither of which has a version to ask for; no crate here is published
+allow-wildcard-paths = true
 
 [sources]
-# crates.io and nothing else: no git dependencies, no other registries
+# crates.io, and Rune: it has no releases yet, so the app pins a commit
+# of its repository. No other git dependency and no other registry.
 unknown-registry = "deny"
 unknown-git = "deny"
+allow-git = ["https://github.com/anomalyco/rune"]

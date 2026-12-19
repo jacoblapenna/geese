@@ -244,6 +244,7 @@ pub struct Running {
     work: JoinHandle<PeerError>,
     reconciling: JoinHandle<()>,
     front: Front,
+    view: Option<Dashboard>,
 }
 
 /// What a model peer or a service peer does for the user's peer it is
@@ -335,6 +336,14 @@ impl LoggedIn<'_> {
 }
 
 impl Running {
+    /// Everything the user's peer shows and what the user may do with
+    /// it, for an app that is this peer and needs no door to it. None
+    /// for a model peer or a service peer.
+    #[must_use]
+    pub fn view(&self) -> Option<&Dashboard> {
+        self.view.as_ref()
+    }
+
     /// Where the dashboard is served, when this is the user's peer.
     #[must_use]
     pub fn dashboard(&self) -> Option<std::net::SocketAddr> {
@@ -524,6 +533,7 @@ impl Peer {
             Front::Door(door) => door.at(),
             Front::Page(page) => page.at(),
         };
+        let mut view = None;
         let work = match &config.role {
             Role::User {
                 model,
@@ -592,8 +602,9 @@ impl Peer {
                 }
                 let page = Dashboard::new(Arc::new(user), views)?;
                 if let Front::Door(door) = &front {
-                    door.open(page);
+                    door.open(page.clone());
                 }
+                view = Some(page);
                 say(&format!("the dashboard is at http://{at}"));
                 tokio::spawn(async move { PeerError::from(concierge.run().await) })
             }
@@ -628,6 +639,7 @@ impl Peer {
             work,
             reconciling,
             front,
+            view,
         })
     }
 }

@@ -1,0 +1,88 @@
+//! The user's peer of Geese, as an app.
+//!
+//! Starting it starts the peer: its keys, its repos and its tunnel are
+//! in this process, and the window is the only way in. It reads the
+//! same config file `geese run` does, from `GEESE_CONFIG` or from
+//! `me.toml` in the app's own config folder.
+
+mod model;
+#[cfg(test)]
+mod tests;
+mod view;
+mod work;
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use rune::dirs::AppDirs;
+use rune::{App, AppSpec};
+use tokio::sync::mpsc;
+
+use crate::model::{Phase, Seat};
+use crate::view::State;
+use crate::work::{Show, Shown};
+
+/// The name of the app's own folders.
+const APP: &str = "geese";
+
+/// The config file: the one `named` in `GEESE_CONFIG`, or `me.toml` in
+/// the app's own config `folder`. Never one that happens to be wherever
+/// the app was started from.
+fn config(named: Option<OsString>, folder: Option<PathBuf>) -> Result<PathBuf, String> {
+    // set to nothing is not set: there is no file with no name
+    let named = named.filter(|named| !named.is_empty());
+    match (named, folder) {
+        (Some(named), _) => Ok(named.into()),
+        (None, Some(folder)) => Ok(folder.join("me.toml")),
+        (None, None) => Err(
+            "no folder for this app's config could be found: say which file describes your \
+             peer in GEESE_CONFIG"
+                .to_owned(),
+        ),
+    }
+}
+
+/// A name, and what makes a new window the picture of that name.
+type Scene = (&'static str, fn(&mut State));
+
+/// A window that is connecting, for a picture of it.
+fn connecting(state: &mut State) {
+    let seat = |name: &str, role, connected| Seat {
+        name: name.to_owned(),
+        role,
+        connected,
+    };
+    state.phase = Phase::Connecting {
+        door: "127.0.0.1:8100".to_owned(),
+        seats: vec![
+            seat("thinker", "model", true),
+            seat("clock", "service", false),
+        ],
+    };
+}
+
+fn main() {
+    // pictures of the window with no peer behind it: `--snap out.png
+    // --scene running`
+    let scenes: &[Scene] = &[
+        ("connecting", connecting),
+        ("running", |state| state.phase = model::sample()),
+    ];
+    let app = App::new(AppSpec {
+        scenes,
+        ..AppSpec::without_init("Geese", (520.0, 720.0), view::view)
+    });
+    let handle = app.handle();
+    let show: Show = Arc::new(move |shown: Shown| {
+        handle.update(move |state: &mut State, _| state.show(shown));
+    });
+    let (tell, told) = mpsc::unbounded_channel();
+    // a picture of a scene is of the scene: no peer is started under it
+    if !std::env::args().any(|argument| argument == "--scene") {
+        let folder = AppDirs::new(APP).map(|dirs| dirs.config().to_owned());
+        let config = config(std::env::var_os("GEESE_CONFIG"), folder);
+        work::start(config, show, told);
+    }
+    app.init(move || State::new(tell)).run();
+}
