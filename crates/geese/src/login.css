@@ -1,0 +1,134 @@
+:root {
+  color-scheme: dark light;
+  --bg: #101214;
+  --surface: #171a1d;
+  --border: #333a42;
+  --text: #eceef0;
+  --muted: #939ba5;
+  --primary: #ff9a3d;
+  --on-primary: #1a1005;
+  --accent: #ff9a3d;
+  --verified: #8fd16a;
+  --plain: #f2d349;
+  --danger: #ff7a85;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f4f5f6;
+    --surface: #ffffff;
+    --border: #cdd2d8;
+    --text: #15181b;
+    --muted: #58616b;
+    --accent: #a84300;
+    --verified: #256f1c;
+    --plain: #735c00;
+    --danger: #b3243f;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+}
+
+main {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 2rem 1.25rem 3rem;
+  display: grid;
+  gap: 1rem;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+h2 {
+  font-size: 1rem;
+}
+
+code {
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+
+section {
+  display: grid;
+  gap: 0.6rem;
+  padding: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.5rem;
+}
+
+label {
+  flex-basis: 100%;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+input[type='password'] {
+  flex: 1;
+  min-width: 0;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: inherit;
+  font: inherit;
+}
+
+button {
+  padding: 0.45rem 0.9rem;
+  border: 1px solid var(--primary);
+  border-radius: 6px;
+  background: var(--primary);
+  color: var(--on-primary);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button.quiet {
+  border-color: var(--border);
+  background: none;
+  color: var(--danger);
+  font-weight: 400;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+a {
+  color: var(--accent);
+}
+
+.kept {
+  color: var(--verified);
+}
+
+.missing,
+.note {
+  color: var(--plain);
+}
+
+.trouble {
+  color: var(--danger);
+}

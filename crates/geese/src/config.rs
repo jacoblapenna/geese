@@ -6,10 +6,11 @@
 //! peer starts. It is TOML. It holds no key of any peer and no secret
 //! two peers share: a peer's keys are minted on first boot and kept in
 //! its state folder, never written here. A hosted model's key is named
-//! by the file it is kept in. The one place a secret can be written is
-//! a service peer's own `[server.environment]`, for an MCP server that
-//! takes a credential from its environment: it is then in that one
-//! peer's file and goes to that one server, and nowhere else.
+//! by the file it is kept in. A credential an MCP server needs is typed
+//! on that service peer's own page (`[login]`) and kept in its state
+//! folder. `[server.environment]` is for settings; a credential written
+//! there would work, and would be in that one peer's file and go to
+//! that one server, but the page is the place for it.
 //!
 //! Nothing in it has a default that names a place. The state folder,
 //! the interface, the ports, the address other peers send to, a model's
@@ -39,7 +40,11 @@
 //! their cards (see [`cards`](crate::cards)). A role has a table of its
 //! own where it needs one: `[dashboard]` for the user's peer, `[model]`
 //! for the model peer, `[server]` for a service peer, and `[concierge]`
-//! for the concierge's limits, which may be left out.
+//! for the concierge's limits, which may be left out. A service peer
+//! whose MCP server wants a credential also has `[login]`: a loopback
+//! address for its own page, and the names of the environment variables
+//! the server reads a credential from. What is typed there is kept in
+//! the state folder (see [`login`](crate::login)).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -153,6 +158,8 @@ pub enum Role {
         concierge: String,
         /// The MCP server it runs.
         server: ServerConfig,
+        /// Its own page, when its server needs a credential typed in.
+        login: Option<LoginConfig>,
     },
 }
 
@@ -231,6 +238,17 @@ pub struct ServerConfig {
     pub patience: Option<Duration>,
 }
 
+/// A service peer's own page, for the credentials its MCP server needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginConfig {
+    /// Where the page listens: a loopback address.
+    pub listen: SocketAddr,
+    /// The environment variables the server reads a credential from.
+    /// Each is typed on the page, kept in the state folder, and never
+    /// written in this file.
+    pub secrets: Vec<String>,
+}
+
 // The file as it is written. Every table is read as it stands, and
 // `Config::parse` then holds it to what the role needs.
 
@@ -248,6 +266,14 @@ struct File {
     concierge: Option<ConciergeTable>,
     model: Option<ModelTable>,
     server: Option<ServerTable>,
+    login: Option<LoginTable>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoginTable {
+    listen: SocketAddr,
+    secrets: Vec<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -351,6 +377,7 @@ impl Config {
             concierge,
             model,
             server,
+            login,
             ..
         } = file;
         let role = file.role.as_str();
@@ -366,6 +393,7 @@ impl Config {
             ("concierge", "concierge", concierge.is_some()),
             ("model", "model", model.is_some()),
             ("server", "service", server.is_some()),
+            ("login", "service", login.is_some()),
         ];
         for (table, reader, there) in tables {
             if there && reader != role {
@@ -451,6 +479,9 @@ impl Config {
                 Role::Service {
                     user: need(peers.user, "user")?,
                     concierge: need(peers.concierge, "concierge")?,
+                    login: login
+                        .map(|login| login_of(login, &table.environment))
+                        .transpose()?,
                     server: ServerConfig {
                         command: table.command,
                         environment: table.environment,
@@ -483,6 +514,41 @@ impl Config {
             role,
         })
     }
+}
+
+fn login_of(
+    table: LoginTable,
+    environment: &BTreeMap<String, String>,
+) -> Result<LoginConfig, ConfigError> {
+    if table.secrets.is_empty() {
+        return Err(says(
+            "gives [login] secrets as nothing: it names the environment variables the server \
+             reads a credential from",
+        ));
+    }
+    let mut names = BTreeSet::new();
+    for name in &table.secrets {
+        if !crate::login::is_secret_name(name) || ["PATH", "HOME"].contains(&name.as_str()) {
+            return Err(says(format!(
+                "names {name:?} under [login] secrets: it is an environment variable's name, \
+                 of letters, digits and underscores, and not PATH or HOME"
+            )));
+        }
+        if !names.insert(name) {
+            return Err(says(format!("names {name:?} twice under [login] secrets")));
+        }
+        // one place for a credential: typed on the page, never both
+        if environment.contains_key(name) {
+            return Err(says(format!(
+                "gives {name} under [server.environment] and under [login] secrets: a \
+                 credential typed on the page is not also written in this file"
+            )));
+        }
+    }
+    Ok(LoginConfig {
+        listen: table.listen,
+        secrets: table.secrets,
+    })
 }
 
 fn model_of(table: ModelTable) -> Result<ModelConfig, ConfigError> {

@@ -383,25 +383,49 @@ credential, which holds that one service's and no other.
 
 ### 1. Logging in to a service
 
-**Designed.**
+**Built** for a key or a token that is typed (`geese::login`).
+**Designed** for OAuth.
 
-- **What.** Each service peer serves a small page of its own, bound to
-  the machine's loopback address, and the dashboard links to it. Logging
-  in to the MCP server behind that peer happens on that page, and so
-  does typing an API key. OAuth's redirect comes back to the same page.
-  Anything secret is typed into the container that keeps it. Everything
-  else is a signed record.
+- **What.** Each service peer whose MCP server wants a credential
+  serves a small page of its own, bound to the machine's loopback
+  address, and the dashboard links to it. What the server needs is
+  typed there. It is written to a file in that peer's state folder,
+  for its owner alone, and handed to the MCP server in its environment.
+  Geese writes it in no record: a test types a key, runs a call through the
+  server that was given it, and then reads every other file of the
+  install (every repo, the user's archive, the cards, the pins) and
+  finds the key in none. That is a promise about Geese and not about
+  the server: a tool's result is kept whole, so a server that sends its
+  key back in one has put it in a record. When a server will not start,
+  its own words about why stay in the service peer's log and are not
+  copied into its status, since they may hold what it was given. The
+  page never shows the key again, only that one is kept. Until every credential is typed the service peer stands by:
+  it offers no tools and its status says what it waits for and where
+  to give it. A key replaced or forgotten stops the server, and one
+  the server will not start with is said in the same place.
+- **Not built: OAuth.** The redirect is meant to come back to the same
+  page, and the token to be kept in the same folder. It needs Geese to
+  speak MCP over HTTP, which it does not yet (it starts a server and
+  speaks over its standard input and output, workaround 14). A server
+  that logs in through a browser cannot be used until then.
 - **Whose limit.** OAuth's and MCP's. FastATP has no part in it: a login
   happens outside any record.
-- **Cost.** One more small web server per service, each a way in to that
-  peer's token if it is exposed. Services accept a plain-HTTP redirect
-  only to a loopback address, so a browser on another machine needs a
-  forwarded port, or to paste the address it ended on into the page. On
-  one machine there is nothing extra to do.
+- **Cost.** One more small web server per service that needs a
+  credential, each a way in to that peer's secret if it is exposed. It
+  takes a form only from itself and only under its own address, has no
+  script, and listens on loopback or not at all. The link the dashboard
+  shows is that loopback address, and the dashboard shows it only when
+  it is one. So it opens in a browser on the machine, or in the
+  container, the service peer runs in, and from anywhere else it needs
+  a forwarded port. With every peer in a container of its own that is
+  a step the one command that starts an install has yet to take away. Changing a credential restarts the
+  server, and a call that was with it at that moment is answered as a
+  call that may have run (workaround 16). While a service stands by,
+  an ask that needed it waits.
 - **What it says.** FastATP does nothing to make this better, and the
-  first thing a new user does with Geese is the part it cannot improve. A
-  service that was itself a peer would need no login, no page and no
-  container.
+  first thing a new user does with a service that wants a key is the
+  part it cannot improve. A service that was itself a peer would need
+  no login, no page and no container.
 
 An earlier design encrypted a pasted key in the dashboard to the service
 peer's public key and carried it there. It was dropped: FastATP has no

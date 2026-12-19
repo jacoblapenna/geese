@@ -100,6 +100,16 @@ pub struct Status {
     /// while it holds none, and then it answers no call.
     #[lexicon(rename = "userRev")]
     pub user_rev: Option<String>,
+    /// The address of this service peer's own page, where a credential
+    /// its server needs is typed. Left out when its server needs none.
+    /// It is a loopback address: it means something only on the machine
+    /// the service peer runs on.
+    #[lexicon(max_length = 1024)]
+    pub login: Option<String>,
+    /// What this service peer waits on a person for, when it does: it
+    /// offers no tools until then.
+    #[lexicon(max_length = 1024)]
+    pub needs: Option<String>,
     /// When the service peer wrote this.
     #[lexicon(rename = "createdAt", format = "datetime")]
     pub created_at: String,
@@ -152,6 +162,7 @@ pub struct Service {
     control: Watch,
     running: PathBuf,
     listen: Duration,
+    login: Option<String>,
     offered: usize,
     unoffered: Vec<Unoffered>,
 }
@@ -192,6 +203,7 @@ impl Service {
             control,
             running: state.join(RUNNING),
             listen: Duration::from_secs(30),
+            login: None,
             offered: 0,
             unoffered: Vec::new(),
         }
@@ -208,13 +220,37 @@ impl Service {
         self
     }
 
+    /// Say, in the status, where this service peer's own page is: the
+    /// page a credential for its server is typed on.
+    #[must_use]
+    pub fn with_login(mut self, page: impl Into<String>) -> Service {
+        self.login = Some(page.into());
+        self
+    }
+
     /// Do the work of a service peer until it cannot go on, and answer
     /// with why it stopped.
     pub async fn run(mut self) -> ServiceError {
+        self.run_here().await
+    }
+
+    /// As [`run`](Self::run), leaving the service peer with its caller:
+    /// for a caller that may stop the work itself, to start it again
+    /// with another server. Work that is stopped while a call is with
+    /// the server leaves that call's note behind, and the next start
+    /// answers it as a call that may have run.
+    pub async fn run_here(&mut self) -> ServiceError {
         match self.work().await {
             Ok(never) => match never {},
             Err(stopped) => stopped,
         }
+    }
+
+    /// End this service peer and its server, and hand back its two
+    /// watches, the calls and the user's repo, as they stand.
+    #[must_use]
+    pub fn into_watches(self) -> (Watch, Watch) {
+        (self.calls, self.control)
     }
 
     async fn work(&mut self) -> Result<Infallible, ServiceError> {
@@ -324,6 +360,8 @@ impl Service {
             tools: i64::try_from(self.offered).unwrap_or(i64::MAX),
             unoffered: self.unoffered.iter().take(UNOFFERED_MAX).cloned().collect(),
             user_rev,
+            login: self.login.clone(),
+            needs: None,
             created_at: clock::now(),
         };
         let said = self
@@ -336,6 +374,8 @@ impl Service {
             said.tools == status.tools
                 && said.unoffered == status.unoffered
                 && said.user_rev == status.user_rev
+                && said.login == status.login
+                && said.needs == status.needs
         });
         if !same {
             self.desk
@@ -559,6 +599,40 @@ impl Service {
                 .map_err(Self::note_error(&path))?;
         }
     }
+}
+
+/// Say, in a service peer's own repo, that it is not at work and what
+/// it waits on a person for: it offers no tools, so its tool records
+/// go, and its status names what is needed and the page to give it on.
+///
+/// A service peer whose server needs a credential stands by like this
+/// until it has one.
+///
+/// # Errors
+///
+/// When the repo cannot be read or written.
+pub async fn stand_by(desk: &RepoHandle, login: &str, needs: &str) -> Result<(), ServiceError> {
+    let held: Vec<String> = {
+        let repo = desk.repo().await;
+        let held = repo.list_records(Tool::NSID).into_iter();
+        held.map(|(rkey, _)| rkey).collect()
+    };
+    for rkey in held {
+        desk.delete_record(Tool::NSID, &rkey).await?;
+    }
+    let fit = |text: &str| text.chars().take(256).collect::<String>();
+    let status = Status {
+        tools: 0,
+        unoffered: Vec::new(),
+        // no call is decided while standing by
+        user_rev: None,
+        login: Some(fit(login)),
+        needs: Some(fit(needs)),
+        created_at: clock::now(),
+    };
+    desk.put_record(Status::NSID, STATUS_KEY, status.record()?)
+        .await?;
+    Ok(())
 }
 
 /// A tool that is not offered, with its name and the reason cut to what a

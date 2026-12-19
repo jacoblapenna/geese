@@ -168,6 +168,7 @@ fn a_service_peer_names_its_server() {
         "{peers}\n[server]\ncommand = [\"some-server\", \"--flag\"]\npatience_seconds = 5\n\
          [server.environment]\nZONE = \"UTC\"\n"
     );
+    let written = server.clone();
     let config = Config::parse(&file(top, &server)).unwrap();
     assert_eq!(config.role.name(), "service");
     assert_eq!(config.role.peers(), ["me", "concierge"]);
@@ -177,6 +178,47 @@ fn a_service_peer_names_its_server() {
     assert_eq!(server.command, ["some-server", "--flag"]);
     assert_eq!(server.environment["ZONE"], "UTC");
     assert_eq!(server.patience, Some(Duration::from_secs(5)));
+
+    assert!(matches!(
+        Config::parse(&file(top, &written)).unwrap().role,
+        Role::Service { login: None, .. }
+    ));
+
+    // a server that wants a credential: typed on the peer's own page
+    let login = format!(
+        "{written}\n[login]\nlisten = \"127.0.0.1:8090\"\nsecrets = [\"API_KEY\", \"ORG\"]\n"
+    );
+    let Role::Service {
+        login: Some(page), ..
+    } = Config::parse(&file(top, &login)).unwrap().role
+    else {
+        panic!("no login page");
+    };
+    assert_eq!(page.listen.to_string(), "127.0.0.1:8090");
+    assert_eq!(page.secrets, ["API_KEY", "ORG"]);
+    for (secrets, why) in [
+        ("[]", "secrets as nothing"),
+        ("[\"API-KEY\"]", "names \"API-KEY\" under [login] secrets"),
+        ("[\"PATH\"]", "names \"PATH\" under [login] secrets"),
+        ("[\"A\", \"A\"]", "names \"A\" twice"),
+        (
+            "[\"ZONE\"]",
+            "ZONE under [server.environment] and under [login]",
+        ),
+    ] {
+        let wrong = login.replace("[\"API_KEY\", \"ORG\"]", secrets);
+        let said = refused(top, &wrong);
+        assert!(said.contains(why), "{said}");
+    }
+    // and only a service peer has one
+    // a model's config, whole, with nothing wrong but the page
+    let model = format!(
+        "{peers}\n[model]\nkind = \"rote\"\n[login]\nlisten = \"127.0.0.1:8090\"\n\
+         secrets = [\"API_KEY\"]\n"
+    );
+    let said = refused("name = \"time\"\nrole = \"model\"", &model);
+    assert!(said.contains("has a [login] table"), "{said}");
+    assert!(said.contains("role = \"service\" reads"), "{said}");
 
     assert!(refused(top, peers).contains("no [server] table"));
     for nothing in ["command = []", "command = [\"\"]"] {

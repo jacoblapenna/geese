@@ -60,6 +60,7 @@ use tokio::task::JoinHandle;
 use crate::clock;
 use crate::concierge::Work;
 use crate::inference::answer_text;
+use crate::login;
 use crate::records::{Ask, Call, InferenceRequest, InferenceResult, Record, Ref, Tool, ToolResult};
 use crate::rules::{Approval, Caller, MODE_ASK, RULES_KEY, Refusal, Rules, ToolRule};
 use crate::service::{STATUS_KEY, Status};
@@ -362,6 +363,12 @@ impl Seen {
                 "tools": status.tools,
                 "unoffered": unoffered.collect::<Vec<_>>(),
                 "userRev": status.user_rev,
+                // the service peer's own page, and what it waits for.
+                // The address is the service's word: it is shown only
+                // when it is a page on this machine, never a link to
+                // wherever a service would like a key typed
+                "login": status.login.as_deref().filter(|link| login::is_page(link)),
+                "needs": status.needs,
                 "createdAt": status.created_at,
             })
         });
