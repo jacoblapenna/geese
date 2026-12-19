@@ -1,0 +1,3 @@
+[alias]
+# `cargo xtask brand` and friends: the repo's own chores, written in Rust.
+xtask = "run --quiet --package xtask --"

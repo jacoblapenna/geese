@@ -13,4 +13,5 @@
 - [ ] No tool call runs without a capability check
 - [ ] No default hostname, model name or public listener added
 - [ ] Examples use generic identifiers only (`example.com`, `com.example.*`)
+- [ ] Any workaround, and anything the peer design made plainly better, is in `FINDINGS.md`
 - [ ] Every automated review thread has a reply and is resolved

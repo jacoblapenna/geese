@@ -1,0 +1,37 @@
+# What `cargo deny check` holds every crate in Cargo.lock to. CI runs it on
+# every pull request.
+
+[graph]
+# the platforms Geese is built for
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[advisories]
+# a crate with a known vulnerability, or one nobody maintains, fails the check
+unmaintained = "all"
+yanked = "deny"
+
+[licenses]
+# permissive licenses only: Geese is MIT, and nothing it links may ask more
+# of whoever runs it
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+# crates.io and nothing else: no git dependencies, no other registries
+unknown-registry = "deny"
+unknown-git = "deny"

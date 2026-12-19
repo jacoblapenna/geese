@@ -1,19 +1,11 @@
 # local, per-maintainer agent config; the shared seed is AGENTS.md
 CLAUDE.md
-.venv/
-__pycache__/
-*.pyc
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
+/target/
 .vscode/
-dist/
-build/
-*.egg-info/
-.coverage
-.coverage.*
-htmlcov/
-# minted identity state: pens, repos and service tokens never leave the machine
+# A peer's state folder holds its key, its repo and, for a service peer, its
+# service's token. Git ignores any folder named `state`, at any depth, and
+# nothing else: keep every peer's folder under one (./state/concierge), or
+# outside this checkout.
 state/
 **/state/
 .env

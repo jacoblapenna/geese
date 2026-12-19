@@ -24,13 +24,13 @@ Don't recolor the birds, turn the mark, or set it on a photo.
 
 ## Where the truth lives
 
-`brand/make.py` holds the drawing: the body's outline, how a wing is built
-feather by feather, where the two geese sit, and the colors.
+`xtask/src/brand.rs` holds the drawing: the body's outline, how a wing is
+built feather by feather, where the two geese sit, and the colors.
 `brand/wordmark.json` holds `Geese` as outlines, drawn once from the font.
 
-`python brand/make.py --write` writes every SVG here from those two.
-`python brand/make.py` only reports what is out of date. Change the drawing
-in `make.py` and never in an SVG.
+`cargo xtask brand --write` writes every SVG here from those two.
+`cargo xtask brand` only reports what is out of date, and the tests fail
+while anything is. Change the drawing in `brand.rs` and never in an SVG.
 
 ## The colors
 

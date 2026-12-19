@@ -1,8 +1,11 @@
-# The deterministic test suite is the only merge gate. Every job here either
+# The deterministic checks are the only merge gate. Every job here either
 # passes or fails on reproducible checks; nothing advisory lives in this file.
 #
-# Every input is pinned: actions by commit SHA, Python dependencies by
-# uv.lock, and uv by the version below.
+# Every input is pinned: actions by commit SHA, the Rust toolchain by
+# rust-toolchain.toml, crates by Cargo.lock, and the two cargo tools by the
+# version and SHA-256 below. The tools are their projects' own release
+# binaries, downloaded and checked against the hash, so no third-party action
+# runs here.
 name: test
 
 on:
@@ -10,88 +13,84 @@ on:
     branches: [main]
   pull_request:
 
-# checkout is all the token is for; reports travel as artifacts, which use
-# the run's own token
+# checkout is all the token is for
 permissions:
   contents: read
 
 env:
-  # bumped by hand (Dependabot can't update it); keep in step with
-  # [tool.uv] required-version in pyproject.toml
-  UV_VERSION: "0.13.7"
+  CARGO_TERM_COLOR: always
+  # bumped by hand, version and hash together: Dependabot does not see these.
+  # The hash is of the x86_64 Linux archive on the project's release page.
+  CARGO_LLVM_COV_VERSION: "0.9.4"
+  CARGO_LLVM_COV_SHA256: d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482
+  CARGO_DENY_VERSION: "0.22.3"
+  CARGO_DENY_SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  python:
-    name: python ${{ matrix.python }}
+  rust:
+    name: rust
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        # the versions FastATP supports
-        python: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: ${{ env.UV_VERSION }}
-          python-version: ${{ matrix.python }}
-      - name: Install (from uv.lock)
-        run: uv sync --locked --extra dev
-      - name: Lint
-        run: uv run --no-sync ruff check .
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update && rustc --version
+      - name: Install cargo-llvm-cov (its release binary, checked against the hash)
+        run: |
+          archive="$RUNNER_TEMP/cargo-llvm-cov.tar.gz"
+          curl -sSfL --retry 3 -o "$archive" \
+            "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v${CARGO_LLVM_COV_VERSION}/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${CARGO_LLVM_COV_SHA256}  $archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$HOME/.cargo/bin" cargo-llvm-cov
+          cargo llvm-cov --version
       - name: Format
-        run: uv run --no-sync ruff format --check .
-      - name: Types
-        run: uv run --no-sync mypy geese
-      - name: Tests
-        run: >
-          uv run --no-sync pytest --cov=geese --cov-report=term --cov-fail-under=85
-          --junitxml="$RUNNER_TEMP/junit/python-${{ matrix.python }}.xml"
-      - name: Upload the test report (read by the all-tests-ran job)
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: junit-python-${{ matrix.python }}
-          path: ${{ runner.temp }}/junit/
-          if-no-files-found: error
-          retention-days: 7
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Tests, with the coverage floor
+        run: cargo llvm-cov --locked --workspace --all-targets --fail-under-lines 85
+      - name: The logo files are the ones the drawing makes
+        run: cargo xtask brand
 
-  all-tests-ran:
-    # A test that skips in every job never runs at all. This merges every
-    # job's JUnit report and fails if any test never passed anywhere, so a
-    # test can't quietly stop running. See scripts/check_all_tests_ran.py.
-    # It is the one check the main-branch ruleset needs to require: it fails
-    # when any job above does.
-    name: all tests ran
-    needs: [python]
-    # run even when a test job failed, so the report names what never ran
+  dependencies:
+    # Known vulnerabilities, yanked crates, licenses, and where crates come
+    # from. See deny.toml.
+    name: dependencies
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update && rustc --version
+      - name: Install cargo-deny (its release binary, checked against the hash)
+        run: |
+          archive="$RUNNER_TEMP/cargo-deny.tar.gz"
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          curl -sSfL --retry 3 -o "$archive" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${name}.tar.gz"
+          echo "${CARGO_DENY_SHA256}  $archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$HOME/.cargo/bin" --strip-components=1 "${name}/cargo-deny"
+          cargo deny --version
+      - run: cargo deny --locked check
+
+  all-checks-passed:
+    # The one check the main-branch ruleset needs to require: it fails when
+    # any job above does, and a job added later is covered by adding it to
+    # `needs`.
+    name: all checks passed
+    needs: [rust, dependencies]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: junit-*
-          merge-multiple: true
-          path: ${{ runner.temp }}/junit/
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: ${{ env.UV_VERSION }}
-          python-version: "3.12"
-      - name: Every test passed in at least one job
-        run: uv run --no-project python scripts/check_all_tests_ran.py "$RUNNER_TEMP/junit" tests
-      - name: Every test job succeeded
-        # after the check above, so a failed run still reports what never ran
+      - name: Every job succeeded
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
-          echo "test job results: $RESULTS"
+          echo "job results: $RESULTS"
           for r in $RESULTS; do [ "$r" = success ] || exit 1; done

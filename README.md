@@ -18,8 +18,11 @@
 
 ---
 
-> **Work in progress.** Geese does not run yet. This repository holds the
-> design's rules and the brand; the code arrives one pull request at a time.
+> **Work in progress.** Geese does not run an assistant yet. It is being
+> built in the open, one pull request at a time, and
+> [`FINDINGS.md`](FINDINGS.md) keeps an honest account of where the design
+> is plainly better than an agent holding every key, and where it had to
+> be worked around.
 
 Geese is a personal executive assistant you host yourself, built on
 [FastATP](https://github.com/jacoblapenna/fastatp).
@@ -52,6 +55,36 @@ Geese is a personal executive assistant you host yourself, built on
 
 Nothing is public. Every pair of peers that talks does so over a tunnel,
 and service peers never reach each other.
+
+## Why there are containers at all
+
+Each service peer is a container with a login page, a token and a firewall.
+All of that is there because the service speaks MCP, which needs a client
+that holds a secret and makes calls. Geese puts that client in a box and
+lets nothing else touch it.
+
+A service that ran a FastATP peer of its own would need none of it. It
+would open a repo for your assistant, your assistant would follow it, and
+it would follow yours. No container, no login page, no token to keep.
+Geese is built for that world and bridges to this one, and it says so in
+the product wherever a piece exists only because of the bridge.
+
+## What runs today
+
+Geese is written in Rust on the
+[`fastatp`](https://crates.io/crates/fastatp) crate, and it is one binary:
+every peer in the cast is the same `geese` program with a different
+configuration. So far it can mint a peer:
+
+```bash
+cargo run -p geese -- id --state ./state/concierge
+```
+
+That prints the peer's DID. The first run mints a key in the folder you
+named, and every later run with that folder is the same peer. Nothing was
+registered anywhere and nobody was asked: the peer's name is its public
+key. A new folder is a new peer. The folder holds the peer's key: git ignores
+any folder named `state`, so keep peers under one or outside the checkout.
 
 ## The name
 

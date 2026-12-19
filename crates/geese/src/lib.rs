@@ -1,0 +1,19 @@
+//! Geese: a self-hosted personal assistant built on FastATP.
+//!
+//! Every peer in an install runs this one crate, as the one `geese` binary:
+//! the user's own peer, the concierge, a service peer in front of each MCP
+//! server, and a model peer. What a process is comes from its configuration.
+//!
+//! The rules the design keeps are in `AGENTS.md` at the root of the
+//! repository. The short form: a model only proposes, a tool call is a
+//! signed record checked against a capability the user signed, and a
+//! service's token never leaves the one container that uses it.
+
+pub mod identity;
+
+/// The namespace of every record type Geese defines, in every install.
+///
+/// It names the project's record shapes, the way a file format has a name.
+/// It is never resolved, and it says nothing about who a peer is: a peer's
+/// identity is its own key.
+pub const NAMESPACE: &str = "here.geese";
