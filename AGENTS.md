@@ -32,9 +32,12 @@ the pull request and proceed.
 5. **Default is deny.** Every tool needs the user's signed approval until the
    user relaxes it. An MCP server's own "read-only" label is its claim, not
    a fact.
-6. **Absence is revocation.** Nothing is written where a service reads
-   without a current record of the user's that allows it. One piece of
-   code, the gate, does all such writing and reads that record first.
+6. **Absence is revocation.** With no rules record from the user for a
+   service, nothing is written where that service reads. One piece of
+   code, the gate, does all such writing, and it reads the user's rules
+   before each write. The service peer does not check the rules itself:
+   what that gives up is in [`FINDINGS.md`](FINDINGS.md), under "A
+   service is told only what the user let through".
 7. **No default hostnames.** Every service, model endpoint and peer address
    is the operator's configuration.
 8. **Nothing is public.** Every pair of peers that talks does so over a

@@ -264,7 +264,7 @@ async fn deny_take_back_and_drop_the_rules() {
         uri: second_call["call"]["uri"].as_str().unwrap().to_owned(),
         cid: second_call["call"]["cid"].as_str().unwrap().to_owned(),
     };
-    cast.approve(&gone).await;
+    assert!(cast.me.approve(&gone, true).await.is_err());
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let desk = cast.seats[0].desk.repo().await;
     assert!(desk.list_records("here.geese.result").is_empty());

@@ -116,8 +116,10 @@ the thing that enforces the click. Here the model is another peer with
 no pen in the user's repos. All it can do is write a proposal. What an
 MCP server says about its own tools ("read-only") plays no part.
 
-Stopping a service is deleting a record. No token has to be revoked
-anywhere for the assistant to lose its reach.
+Stopping a service is deleting a record: from then on nothing more is
+written for it. A call already written has been asked for, and the
+service may still run it. No token has to be revoked anywhere for the
+assistant to lose its reach.
 
 ### A reader of one desk cannot read the next
 
@@ -196,8 +198,8 @@ it (about 150 lines).
 server process behind the service peer).
 
 Each service reads one repo the user's peer keeps for it, and acts on
-what lands there. One piece of code writes in those repos, the gate,
-and nothing else in the program holds their handles. Before every
+what lands there. One piece of code writes in those repos, the gate;
+the rest of the program only reads them. Before every
 write it reads the user's rules for that service as they stand at that
 moment.
 

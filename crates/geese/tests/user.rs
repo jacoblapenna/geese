@@ -192,6 +192,15 @@ async fn the_users_peer_signs_only_what_makes_sense() {
         me.approve(&call, true).await,
         Err(UserError::NotWaiting(_))
     ));
+    // nor is a call nobody ever kept there, whatever its address says
+    let made_up = Ref {
+        uri: format!("at://{}/here.geese.call/3lnever", cast.main.did()),
+        cid: call.cid.clone(),
+    };
+    assert!(matches!(
+        me.approve(&made_up, true).await,
+        Err(UserError::NotWaiting(_))
+    ));
     // rules written for one service are not signed as another's
     let other = me.set_rules("standin", &rules(seat.work.did())).await;
     let other = other.unwrap_err().to_string();

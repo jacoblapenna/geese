@@ -43,7 +43,7 @@ use crate::clock;
 use crate::custody::{self, Broken, Trace};
 use crate::records::Call;
 use crate::records::{Ask, Invalid, Record, Ref};
-use crate::rules::{Approval, Rules};
+use crate::rules::{Approval, Refusal, Rules};
 use crate::watch::{Pace, Watch, WatchError};
 
 /// Why the user's peer could not do what it was asked.
@@ -119,7 +119,7 @@ pub struct User {
     seats: BTreeMap<String, Seat>,
     /// Held while a record is signed and filed, and while one is
     /// deleted: the user's repos change one decision at a time.
-    signing: tokio::sync::Mutex<()>,
+    signing: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl std::fmt::Debug for User {
@@ -152,7 +152,7 @@ impl User {
             asked: Arc::new(Notify::new()),
             archive,
             seats: BTreeMap::new(),
-            signing: tokio::sync::Mutex::default(),
+            signing: Arc::default(),
         }
     }
 
@@ -180,9 +180,19 @@ impl User {
         &self.archive
     }
 
-    /// The user's main repo: the asks, the rules and the approvals.
+    /// The lock held while a record of the user's is signed or
+    /// deleted. The gate decides under the same one
+    /// ([`crate::gate::Gate::deciding_with`]), so rules or an approval
+    /// never change between its reading them and the write they allow.
     #[must_use]
-    pub fn main(&self) -> &RepoHandle {
+    pub fn deciding(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.signing.clone()
+    }
+
+    /// The user's main repo: the asks, the rules and the approvals. It
+    /// is written only through this type and the gate.
+    #[must_use]
+    pub(crate) fn main(&self) -> &RepoHandle {
         &self.main
     }
 
@@ -263,8 +273,8 @@ impl User {
         gone
     }
 
-    /// Sign the rules for a service: which tools may run, which need the
-    /// user's signature each time, and who may call.
+    /// Sign the rules for a service: which tools are allowed, which need
+    /// the user's yes each time, and which are never called.
     ///
     /// # Errors
     ///
@@ -286,8 +296,9 @@ impl User {
         signed
     }
 
-    /// Delete the rules for a service. With no rules, the service peer
-    /// refuses every call. Answers whether there were any.
+    /// Delete the rules for a service. With no rules the gate writes
+    /// nothing more for that service: each call proposed for it is kept
+    /// in the main repo with a refusal. Answers whether there were any.
     ///
     /// # Errors
     ///
@@ -305,12 +316,27 @@ impl User {
     ///
     /// # Errors
     ///
-    /// When the call is not one kept in the main repo, or the repo or
-    /// the archive will not take the answer.
+    /// When the call is not one that waits in the main repo now, or the
+    /// repo or the archive will not take the answer.
     pub async fn approve(&self, call: &Ref, approved: bool) -> Result<Ref, UserError> {
         // an answer is to a call that waits in the main repo, and to
         // nothing else: a call in a service's repo is already asked for
         if call.did() != self.main.did() || call.collection() != Call::NSID {
+            return Err(UserError::NotWaiting(call.uri.clone()));
+        }
+        // and to the exact record that waits there now: one that is
+        // gone, or changed, or already ended in a refusal has nothing
+        // left to answer
+        let waits = {
+            let main = self.main.repo().await;
+            let held = main.list_records(Call::NSID).into_iter();
+            let there = held
+                .into_iter()
+                .any(|(rkey, cid)| rkey == call.rkey() && cid.to_string() == call.cid);
+            let refused = main.list_records(Refusal::NSID).into_iter();
+            there && !refused.into_iter().any(|(rkey, _)| rkey == call.key())
+        };
+        if !waits {
             return Err(UserError::NotWaiting(call.uri.clone()));
         }
         let approval = Approval {

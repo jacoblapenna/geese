@@ -226,8 +226,8 @@ struct Written {
 pub struct Concierge {
     asks: Shelf,
     archive: Option<Archive>,
-    /// The only way to a repo a service reads. The loop holds none of
-    /// those repos itself.
+    /// The only way to write in a repo a service reads. The loop holds
+    /// none of those repos itself.
     gate: Gate,
     report: RepoHandle,
     requests: RepoHandle,
@@ -289,6 +289,16 @@ impl Concierge {
             name: name.to_owned(),
             service,
         });
+        self
+    }
+
+    /// Have the gate decide under `lock`, the one the user's peer holds
+    /// while it signs or deletes rules or an approval
+    /// ([`crate::user::User::deciding`]): a change of the user's mind
+    /// and a write that depends on it never overlap.
+    #[must_use]
+    pub fn deciding_with(mut self, lock: Arc<tokio::sync::Mutex<()>>) -> Self {
+        self.gate = self.gate.deciding_with(lock);
         self
     }
 
@@ -776,6 +786,12 @@ impl Concierge {
                 Passed::Written(named) => (named.clone(), false),
                 Passed::Held(named) => (named.clone(), true),
                 Passed::Refused { said, .. } => (said.call.clone(), true),
+                // taken back under this pass: the next one makes it anew
+                // if the work is still going
+                Passed::Gone => {
+                    waiting += 1;
+                    continue;
+                }
             };
             if made.is_none_or(|made| made.kept != kept || made.named != named) {
                 let now = Made {
@@ -789,6 +805,7 @@ impl Concierge {
                 of.push(now);
             }
             match passed {
+                Passed::Gone => {}
                 Passed::Held(_) => on_user += 1,
                 Passed::Refused { refusal, said } => refusals.push(CarriedRefusal {
                     refusal,
@@ -846,13 +863,12 @@ impl Concierge {
                 let seat = &self.seats[made.seat];
                 // a call kept in the main repo is taken back unless it
                 // ended there, in a refusal: then it is part of the
-                // trail. One in the service's repo is taken back unless
-                // the service answered it
+                // trail. It is only looked at, never settled: a yes
+                // waiting to be acted on must not send a call for work
+                // that has stopped. One in the service's repo is taken
+                // back unless the service answered it
                 let ended = match made.kept {
-                    true => {
-                        let passed = self.gate.settle(&seat.name, &made.named).await?;
-                        !matches!(passed, Passed::Held(_))
-                    }
+                    true => !self.gate.waits(&made.named).await?,
                     false => ended(&*seat.service.read().await, made).is_some(),
                 };
                 if !ended {

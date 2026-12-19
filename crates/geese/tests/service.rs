@@ -34,7 +34,7 @@ use geese::mcp::{McpError, Program, Server, Stdio};
 use geese::records::{Call, InferenceResult, JSON_MAX, Record, Ref, Tool, ToolResult};
 use geese::rules::Refusal;
 use geese::service::{STATUS_KEY, Service, ServiceError, Status};
-use geese::watch::{Pace, Watch};
+use geese::watch::{Following, Pace, Watch};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
@@ -151,6 +151,8 @@ struct Cast {
     desk: RepoHandle,
     /// The tunnel key the service peer reads the user's peer through.
     key: String,
+    /// How the running service peer's reading of its calls is going.
+    reading: Mutex<Option<tokio::sync::watch::Receiver<Following>>>,
 }
 
 async fn wait_for<T>(what: &str, mut look: impl AsyncFnMut() -> Option<T>) -> T {
@@ -192,6 +194,7 @@ impl Cast {
             work,
             desk,
             key: reader.wg_public_key,
+            reading: Mutex::default(),
         }
     }
 
@@ -203,6 +206,7 @@ impl Cast {
     fn start(&self, server: impl Server + 'static) -> Running {
         let (wire, _) = Wire::new(&self.user, &self.key, self.work.did());
         let calls = Watch::start(self.work.did(), wire, None, quick()).unwrap();
+        *self.reading.lock().unwrap() = Some(calls.changes());
         let service = Service::new(self.desk.clone(), server, calls, &self.state())
             .listening_every(Duration::from_millis(20));
         assert!(format!("{service:?}").contains(self.desk.did()));
@@ -432,7 +436,7 @@ async fn a_call_taken_back_before_its_turn_is_never_run() {
     let _service = cast.start_standin().await;
     // one call is with the server at a time, so while this one sleeps
     // the next waits its turn
-    let slow = cast.call("sleep", json!({ "seconds": 0.5 })).await;
+    let slow = cast.call("sleep", json!({ "seconds": 3 })).await;
     let withdrawn = cast.call("echo", json!({ "text": "never" })).await;
     wait_for("the slow call to reach the server", async || {
         (notes(&cast.state()) == 1).then_some(())
@@ -443,6 +447,16 @@ async fn a_call_taken_back_before_its_turn_is_never_run() {
         .delete_record(Call::NSID, withdrawn.rkey())
         .await
         .unwrap();
+    // the service peer has read that the call is gone well before the
+    // slow one is done
+    let now = cast.work.repo().await.rev().to_owned();
+    let reading = cast.reading.lock().unwrap().clone().unwrap();
+    wait_for("the service to read the deletion", async || {
+        let held = reading.borrow().held.clone()?;
+        (held.rev == now).then_some(())
+    })
+    .await;
+    assert!(cast.answered(&slow).await.is_none());
     let barrier = cast.call("echo", json!({ "text": "after" })).await;
 
     cast.answer(&slow).await.result();

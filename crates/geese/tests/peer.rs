@@ -318,8 +318,11 @@ async fn three_config_files_make_an_install_that_answers() {
         }
     }
     assert!(at.join("me/places").read_dir().unwrap().count() >= 2);
-    // a service peer keeps no copy of anything the user decided
-    assert!(!at.join("standin/control").exists());
+    // a service peer keeps one repo, its own, and no copy of anything
+    // the user decided
+    let kept = at.join("standin/desks").read_dir().unwrap();
+    let kept: Vec<_> = kept.map(|desk| desk.unwrap().file_name()).collect();
+    assert_eq!(kept, ["service"]);
     // a service peer and a model peer were introduced to the user's
     // peer and to nobody else
     for (peer, other) in [("standin", "model"), ("model", "standin")] {

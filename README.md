@@ -166,9 +166,8 @@ removed when a test is done; the images it built stay in Docker.
 
 What a user does, they do on a page the user's peer serves, to the
 machine it runs on and to nothing else: ask, take an ask back, set each
-tool of a service to allowed, requires approval or never and sign that,
-stop a service by deleting its rules, say yes or no to one call that
-waits,
+tool of a service as allowed, requires approval or never and sign that,
+stop a service by deleting its rules, say yes or no to a call that waits,
 read the answer, and walk any call back to the words that asked for it.
 The page holds no key. Each button is a request to a small JSON
 interface on the same peer. An ask, a set of rules and an approval are

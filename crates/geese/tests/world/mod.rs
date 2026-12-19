@@ -216,7 +216,9 @@ impl Cast {
             self.requests.clone(),
             watch(&self.model, self.proposals.did()),
         );
-        concierge = concierge.filing(self.me.archive().clone());
+        concierge = concierge
+            .filing(self.me.archive().clone())
+            .deciding_with(self.me.deciding());
         for seat in &self.seats {
             let service = watch(&seat.host, seat.desk.did());
             concierge = concierge.with_service(&seat.name, seat.work.clone(), service);
@@ -392,7 +394,8 @@ impl Cast {
         read.collect()
     }
 
-    /// The first call that waits in the main repo.
+    /// The first call kept in the main repo, once there is one: it
+    /// waits for the user, or it was not let through.
     pub async fn first_kept(&self) -> (Ref, Call) {
         wait_for("a call to be kept", async || {
             self.kept().await.into_iter().next()

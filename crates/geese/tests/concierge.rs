@@ -191,9 +191,9 @@ async fn an_ask_taken_back_stops_and_its_waiting_call_is_deleted() {
     assert_eq!(work.state, STATE_STOPPED);
     assert_eq!(work.detail, "the user took the ask back");
     assert!(cast.kept().await.is_empty());
-    // an approval that arrives once the call is gone approves nothing:
-    // it is never written where the service reads
-    cast.approve(&call).await;
+    // a yes for a call that is gone is not even signed, and nothing is
+    // written where the service reads
+    assert!(cast.me.approve(&call, true).await.is_err());
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(cast.calls(0).await.is_empty());
     let desk = cast.seats[0].desk.repo().await;
@@ -362,7 +362,7 @@ async fn work_stopped_at_the_limit_leaves_no_call_waiting() {
     let work = cast.ended(&ask).await;
     assert_eq!(work.state, STATE_STOPPED);
     assert!(cast.kept().await.is_empty());
-    cast.approve(&call).await;
+    assert!(cast.me.approve(&call, true).await.is_err());
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(cast.calls(0).await.is_empty());
     let desk = cast.seats[0].desk.repo().await;
@@ -617,4 +617,31 @@ async fn rules_that_allow_every_tool_let_a_call_straight_through() {
     assert_eq!(work.state, STATE_DONE);
     assert_eq!(cast.calls(0).await.len(), 1);
     assert!(cast.kept().await.is_empty());
+}
+
+#[tokio::test]
+async fn an_ask_taken_back_after_the_yes_and_before_it_was_acted_on_sends_nothing() {
+    let cast = Cast::new(&["standin"]).await;
+    cast.rules(&[("echo", MODE_ASK)]).await;
+    let _services = cast.start_services().await;
+    let _model = cast.start_model(Rote);
+    let concierge = cast.start_concierge();
+    let ask = cast.ask(WORDS).await;
+    let (call, _) = cast.first_kept().await;
+    drop(concierge);
+
+    // with the loop down the user says yes, and then takes the ask back
+    cast.approve(&call).await;
+    assert!(cast.me.take_back(&ask).await.unwrap());
+    let _concierge = cast.start_concierge();
+
+    let work = cast.ended(&ask).await;
+    assert_eq!(work.state, STATE_STOPPED);
+    // stopping the work only looked at the call: the yes that waited
+    // was never acted on
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(cast.calls(0).await.is_empty());
+    assert!(cast.kept().await.is_empty());
+    let desk = cast.seats[0].desk.repo().await;
+    assert!(desk.list_records(ToolResult::NSID).is_empty());
 }

@@ -3,7 +3,7 @@
 //! The user's peer keeps one repo for each service, and that service
 //! reads it and acts on what lands there. So what a service is asked to
 //! do is settled by what is written in that repo, and all of it is
-//! written here. Nothing else in the program holds those repos' handles.
+//! written here. Other code reads those repos; none of it writes them.
 //!
 //! Before each write the gate reads the user's [`Rules`] for that
 //! service from the main repo, as they stand at that moment:
@@ -24,17 +24,26 @@
 //!
 //! So the permission is not something the service is trusted to check.
 //! With no rules for a service its repo does not change, and deleting
-//! the rules is the whole of stopping it. A call already written when
-//! the rules change has been asked for: it is not unwritten.
+//! the rules stops every call not yet written. A call already written
+//! when the rules change has been asked for: it is not unwritten.
+//!
+//! Reading the rules and acting on them is one step. The gate holds a
+//! lock from before it reads them until its write is done, and the
+//! user's peer holds the same lock while it signs or deletes rules or
+//! an approval ([`Gate::deciding_with`]). So rules deleted are never
+//! acted on by a write that had read them a moment before.
 //!
 //! Every record the gate writes is filed in the trail as it is written,
 //! and one that cannot be filed is taken back ([`Archive::write`]).
+
+use std::sync::Arc;
 
 use fastatp::dagcbor::Value;
 use fastatp::lexicon::Lexicon;
 use fastatp::repo::RepoError;
 use fastatp::server::{PeerServerError, RepoHandle};
 use thiserror::Error;
+use tokio::sync::Mutex;
 
 use crate::archive::{Archive, WriteError, write_filed};
 use crate::clock;
@@ -71,6 +80,9 @@ pub enum Passed {
     Written(Ref),
     /// It waits in the main repo, here, for the user's answer.
     Held(Ref),
+    /// It is not kept any more, and was never written: it was taken
+    /// back while it waited.
+    Gone,
     /// It is in the main repo and was not let through.
     Refused {
         /// The refusal record, in the main repo.
@@ -78,6 +90,16 @@ pub enum Passed {
         /// What it says.
         said: Refusal,
     },
+}
+
+/// How a call kept in the main repo stands there.
+enum Stands {
+    /// It waits: the record.
+    Waits(Value),
+    /// It ended in this refusal.
+    Refused { refusal: Ref, said: Refusal },
+    /// The record named is not there.
+    Gone,
 }
 
 /// One service behind the gate.
@@ -95,6 +117,9 @@ pub struct Gate {
     main: RepoHandle,
     archive: Option<Archive>,
     doors: Vec<Door>,
+    /// Held from before the rules are read until the write they allow
+    /// is done.
+    deciding: Arc<Mutex<()>>,
 }
 
 impl std::fmt::Debug for Gate {
@@ -124,6 +149,7 @@ impl Gate {
             main,
             archive: None,
             doors: Vec::new(),
+            deciding: Arc::default(),
         }
     }
 
@@ -144,6 +170,16 @@ impl Gate {
     #[must_use]
     pub fn filing(mut self, archive: Archive) -> Gate {
         self.archive = Some(archive);
+        self
+    }
+
+    /// Decide under `lock`: the one the user's peer holds while it
+    /// signs or deletes rules or an approval ([`crate::user::User`]).
+    /// With it, a change of the user's mind and a write that depends on
+    /// it never overlap.
+    #[must_use]
+    pub fn deciding_with(mut self, lock: Arc<Mutex<()>>) -> Gate {
+        self.deciding = lock;
         self
     }
 
@@ -238,6 +274,7 @@ impl Gate {
     ) -> Result<Passed, GateError> {
         let door = self.door(name)?;
         let record = call.record()?;
+        let _decided = self.deciding.lock().await;
         let mode = self.mode(door, &call.name).await;
         if mode == Some(MODE_ALLOW) {
             let at = named(door.calls.did(), Call::NSID, rkey, &record)?;
@@ -259,8 +296,9 @@ impl Gate {
     /// A yes is acted on once the rules have been read again: rules
     /// deleted or turned to `block` since the call was kept refuse it,
     /// whatever was approved. A call whose record is gone from the main
-    /// repo, or is no longer the one named, is not let through: an
-    /// approval of a record that is gone approves nothing.
+    /// repo, or is no longer the one named, is [`Passed::Gone`] and is
+    /// not let through: an approval of a record that is gone approves
+    /// nothing.
     ///
     /// # Errors
     ///
@@ -268,44 +306,18 @@ impl Gate {
     /// the trail would not take a record.
     pub async fn settle(&self, name: &str, kept: &Ref) -> Result<Passed, GateError> {
         let door = self.door(name)?;
-        let key = kept.key();
-        let (call, refusal, approval) = {
-            let main = self.main.repo().await;
-            let held = shelf::Held::listed(&*main, Call::NSID);
-            let there = held
-                .iter()
-                .any(|(rkey, cid)| rkey == kept.rkey() && cid.to_string() == kept.cid);
-            let call = match there && kept.did() == self.main.did() {
-                true => main.get_record(Call::NSID, kept.rkey())?,
-                false => None,
-            };
-            let refusals = shelf::Held::listed(&*main, Refusal::NSID);
-            let refusal = refusals.into_iter().find(|(rkey, _)| *rkey == key);
-            let refusal = match refusal {
-                Some((_, cid)) => main
-                    .get_record(Refusal::NSID, &key)?
-                    .map(|record| (cid, record)),
-                None => None,
-            };
-            let approval = main.get_record(Approval::NSID, &Approval::key(kept))?;
-            (call, refusal, approval)
-        };
-        // refused already: that is how it ended
-        if let Some((cid, record)) = refusal
-            && let Ok(said) = Refusal::read(&record)
-            && &said.call == kept
-        {
-            let refusal = Ref {
-                uri: format!("at://{}/{}/{key}", self.main.did(), Refusal::NSID),
-                cid: cid.to_string(),
-            };
-            return Ok(Passed::Refused { refusal, said });
-        }
-        let Some(record) = call else {
-            return Ok(Passed::Held(kept.clone()));
+        let _decided = self.deciding.lock().await;
+        let record = match self.stands(kept).await? {
+            Stands::Refused { refusal, said } => return Ok(Passed::Refused { refusal, said }),
+            Stands::Gone => return Ok(Passed::Gone),
+            Stands::Waits(record) => record,
         };
         let Ok(call) = Call::read(&record) else {
             return Ok(Passed::Held(kept.clone()));
+        };
+        let approval = {
+            let main = self.main.repo().await;
+            main.get_record(Approval::NSID, &Approval::key(kept))?
         };
         // an answer to another call, or to this call before it changed,
         // is no answer to this one
@@ -327,6 +339,49 @@ impl Gate {
         }
     }
 
+    /// How a call kept in the main repo stands there, with nothing
+    /// decided and nothing written.
+    async fn stands(&self, kept: &Ref) -> Result<Stands, GateError> {
+        let key = kept.key();
+        let main = self.main.repo().await;
+        // refused already: that is how it ended
+        let refusals = shelf::Held::listed(&*main, Refusal::NSID);
+        if let Some((_, cid)) = refusals.into_iter().find(|(rkey, _)| *rkey == key)
+            && let Some(record) = main.get_record(Refusal::NSID, &key)?
+            && let Ok(said) = Refusal::read(&record)
+            && &said.call == kept
+        {
+            let refusal = Ref {
+                uri: format!("at://{}/{}/{key}", self.main.did(), Refusal::NSID),
+                cid: cid.to_string(),
+            };
+            return Ok(Stands::Refused { refusal, said });
+        }
+        // the exact record named, and no other under its key
+        let held = shelf::Held::listed(&*main, Call::NSID);
+        let there = held
+            .iter()
+            .any(|(rkey, cid)| rkey == kept.rkey() && cid.to_string() == kept.cid);
+        if !there || kept.did() != self.main.did() {
+            return Ok(Stands::Gone);
+        }
+        match main.get_record(Call::NSID, kept.rkey())? {
+            Some(record) => Ok(Stands::Waits(record)),
+            None => Ok(Stands::Gone),
+        }
+    }
+
+    /// Whether a call kept in the main repo still waits there: it is
+    /// the record named, and it has not ended in a refusal. Nothing is
+    /// decided or written by asking.
+    ///
+    /// # Errors
+    ///
+    /// When the main repo cannot be read.
+    pub async fn waits(&self, kept: &Ref) -> Result<bool, GateError> {
+        Ok(matches!(self.stands(kept).await?, Stands::Waits(_)))
+    }
+
     /// Take a call back: delete it from where it is, the service's repo
     /// or the main one. Taking something back needs nobody's leave.
     ///
@@ -336,6 +391,8 @@ impl Gate {
     /// would not give the record up.
     pub async fn take_back(&self, name: &str, call: &Ref) -> Result<(), GateError> {
         let door = self.door(name)?;
+        // not between a yes being read and the write it allows
+        let _decided = self.deciding.lock().await;
         let desk = match call.did() == self.main.did() {
             true => &self.main,
             false => &door.calls,

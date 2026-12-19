@@ -433,8 +433,6 @@ impl Service {
         Call::read(&record).ok()
     }
 
-    /// What to do with `call`, by the user's repo as it is held now. None
-    /// while none is held.
     /// Whether this peer holds, now, the exact tool record a call names.
     async fn holds(&mut self, call: &Call) -> bool {
         let repo = self.desk.repo().await;

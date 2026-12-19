@@ -86,7 +86,10 @@ pub enum WriteError {
     #[error(transparent)]
     Repo(#[from] RepoError),
     /// The record was written and the proof of it could not be filed.
-    #[error("{record} could not be filed in the trail: {why}")]
+    #[error(
+        "{record} could not be filed in the trail ({why}), and {}",
+        if *undone { "it was taken back" } else { "it could not be taken back: it still stands" }
+    )]
     Unfiled {
         /// The record's address.
         record: String,
@@ -104,7 +107,7 @@ pub enum WriteError {
 ///
 /// [`WriteError`]: the repo would not take the record, or the proof was
 /// not filed.
-pub async fn write_filed(
+pub(crate) async fn write_filed(
     archive: Option<&Archive>,
     desk: &RepoHandle,
     nsid: &str,

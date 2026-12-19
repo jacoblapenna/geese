@@ -183,6 +183,7 @@ async fn a_tool_that_asks_waits_in_the_main_repo_then_does_as_the_user_says() {
     // looked at again with no answer, it still waits
     let again = bench.gate.settle("fetch", &kept).await.unwrap();
     assert_eq!(again, Passed::Held(kept.clone()));
+    assert!(bench.gate.waits(&kept).await.unwrap());
 
     bench.answer(&kept, true).await;
     let Passed::Written(sent) = bench.gate.settle("fetch", &kept).await.unwrap() else {
@@ -304,7 +305,9 @@ async fn a_call_taken_back_is_not_let_through_by_a_yes_that_comes_late() {
     bench.answer(&kept, true).await;
     let passed = bench.gate.settle("fetch", &kept).await.unwrap();
 
-    assert_eq!(passed, Passed::Held(kept));
+    // it does not wait any more: it is gone, and was never written
+    assert_eq!(passed, Passed::Gone);
+    assert!(!bench.gate.waits(&kept).await.unwrap());
     assert_eq!(bench.sent().await, 0);
     assert!(bench.gate.kept().await.is_empty());
 }
@@ -376,4 +379,71 @@ async fn a_call_whose_proof_cannot_be_filed_is_not_left_where_the_service_reads(
 
     assert!(matches!(refused, Err(GateError::Write(_))), "{refused:?}");
     assert_eq!(bench.sent().await, 0);
+}
+
+#[tokio::test]
+async fn looking_at_a_call_that_was_approved_does_not_send_it() {
+    let bench = Bench::new().await;
+    bench.rules(MODE_BLOCK).await;
+    let Passed::Held(kept) = bench.commit("send").await else {
+        panic!("not held")
+    };
+    bench.answer(&kept, true).await;
+
+    // work that stops asks only whether the call still waits
+    assert!(bench.gate.waits(&kept).await.unwrap());
+    bench.gate.take_back("fetch", &kept).await.unwrap();
+
+    assert_eq!(bench.sent().await, 0);
+    assert_eq!(
+        bench.gate.settle("fetch", &kept).await.unwrap(),
+        Passed::Gone
+    );
+}
+
+#[tokio::test]
+async fn the_gate_waits_for_the_user_to_finish_changing_their_mind() {
+    let bench = Bench::new().await;
+    bench.rules(MODE_ALLOW).await;
+    let lock = Arc::new(tokio::sync::Mutex::new(()));
+    let Bench {
+        gate,
+        main,
+        service,
+        calls,
+        folder: _folder,
+    } = bench;
+    let call = Call {
+        proposal: Ref {
+            uri: format!("at://{}/{}/p", main.did(), InferenceResult::NSID),
+            cid: CID.to_owned(),
+        },
+        id: "call-1".to_owned(),
+        tool: Ref {
+            uri: format!("at://{service}/{}/read", Tool::NSID),
+            cid: CID.to_owned(),
+        },
+        name: "read".to_owned(),
+        arguments: "{}".to_owned(),
+        created_at: WHEN.to_owned(),
+    };
+    let gate = Arc::new(gate.deciding_with(lock.clone()));
+
+    // the user holds the lock while they delete the rules
+    let changing = lock.lock().await;
+    let writing = {
+        let gate = gate.clone();
+        tokio::spawn(async move { gate.commit_to_service("fetch", "3lcall", &call).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!writing.is_finished());
+    main.delete_record(Rules::NSID, Rules::key(&service))
+        .await
+        .unwrap();
+    drop(changing);
+
+    // the gate reads the rules only now, and they are gone
+    let passed = writing.await.unwrap().unwrap();
+    assert_eq!(reason(&passed), "no-rules");
+    assert!(calls.repo().await.list_records(Call::NSID).is_empty());
 }

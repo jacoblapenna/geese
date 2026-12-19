@@ -25,7 +25,7 @@
 //!
 //! | Peer    | Desk              | Holds                         | Read by      |
 //! |---------|-------------------|-------------------------------|--------------|
-//! | user    | `main`            | asks, rules, approvals, calls that wait | nobody else |
+//! | user    | `main`            | asks, rules, approvals, waiting and refused calls | nobody else |
 //! | user    | `report`          | how each ask stands           | nobody else  |
 //! | user    | `requests-<name>` | requests to that model        | that model   |
 //! | user    | `calls-<name>`    | calls to that service         | that service |
@@ -442,7 +442,7 @@ impl Peer {
                     requests.clone(),
                     proposals,
                 );
-                concierge = concierge.filing(archive);
+                concierge = concierge.filing(archive).deciding_with(user.deciding());
                 let follow = |card: &Card, desk: &str| -> Result<Watch, PeerError> {
                     let did = desk_of(card, desk);
                     Ok(user.follow(did, ground.source(card, did)?, tempo.pace)?)

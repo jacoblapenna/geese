@@ -14,7 +14,8 @@
 //! writes anything in the repo a service reads. They start from no:
 //!
 //! - With no rules for a service, nothing is written to it. Deleting
-//!   the rules is how a service is stopped.
+//!   the rules stops every call not yet written; one already written
+//!   has been asked for, and the service may still run it.
 //! - A tool's call is written unasked only if the rules say `allow`,
 //!   for it by name or for every tool the rules do not name.
 //! - An approval names one call by address and hash. It cannot be used
@@ -52,7 +53,7 @@ pub struct ToolRule {
 /// It is kept under the service's DID ([`Rules::key`]), so there is one
 /// for a service. This record is the whole of the permission. Nobody is
 /// handed a key: with no such record nothing is written to the repo the
-/// service reads, and dismissing a service is deleting it.
+/// service reads, and deleting it stops every call not yet written.
 #[derive(Lexicon, Debug, Clone, PartialEq, Eq)]
 #[lexicon(nsid = "here.geese.rules", key = "any")]
 pub struct Rules {
