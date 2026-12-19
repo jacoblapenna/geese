@@ -11,8 +11,8 @@
   let refused = $state('');
 
   const modes = [
-    ['allow', 'Run'],
-    ['ask', 'Ask me each time'],
+    ['allow', 'Allow'],
+    ['ask', 'Requires approval'],
     ['block', 'Never'],
   ];
 
@@ -57,7 +57,6 @@
           ...unlisted.map((rule) => ({ name: rule.name, mode: rule.mode })),
         ],
         otherwise: rest,
-        freshForSeconds: service.rules?.freshForSeconds ?? null,
       }),
     );
   const drop = () => run(() => api.dropRules(service.name));
@@ -99,12 +98,15 @@
 
   {#if service.rules === null}
     <p class="small">
-      <strong>No rules signed.</strong> Every call to this service is refused until you sign some.
+      <strong>No rules signed.</strong> Nothing is sent to this service until you sign some.
     </p>
-  {:else if !service.rulesArrived}
-    <p class="small muted">Signed {api.when(service.rules.createdAt)}. The service has not read them yet.</p>
   {:else}
-    <p class="small signed">Signed {api.when(service.rules.createdAt)}, and the service decides by them.</p>
+    <p
+      class="small signed"
+      title="The rules are a record in your own repo, which no service reads. Your peer checks them before it writes anything this service will see."
+    >
+      Signed {api.when(service.rules.createdAt)}. Nothing reaches this service that they do not let through.
+    </p>
   {/if}
 
   {#if service.tools.length === 0}
@@ -137,7 +139,8 @@
           disabled={busy}
           onchange={(event) => (otherwise = event.currentTarget.value)}
         >
-          <option value="ask">Ask me each time</option>
+          <option value="allow">Allow</option>
+          <option value="ask">Requires approval</option>
           <option value="block">Never</option>
         </select>
       </li>

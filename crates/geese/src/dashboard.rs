@@ -13,7 +13,7 @@
 //! | `DELETE /api/asks/{key}` | Take an ask back. |
 //! | `PUT /api/services/{name}/rules` | Sign the rules for a service. |
 //! | `DELETE /api/services/{name}/rules` | Delete them: the service stops. |
-//! | `POST /api/services/{name}/approvals` | Approve or deny one call, by address and hash. |
+//! | `POST /api/services/{name}/approvals` | Say yes or no to one call that waits, by address and hash. |
 //! | `POST /api/trace` | Walk a call back to the words, from the archive. |
 //!
 //! Who may use it: whoever is on the machine. It listens on a loopback
@@ -61,7 +61,7 @@ use crate::concierge::Work;
 use crate::inference::answer_text;
 use crate::login;
 use crate::records::{Ask, Call, InferenceRequest, InferenceResult, Record, Ref, Tool, ToolResult};
-use crate::rules::{Approval, Caller, MODE_ASK, RULES_KEY, Refusal, Rules, ToolRule};
+use crate::rules::{Approval, MODE_ASK, Refusal, Rules, ToolRule};
 use crate::service::{STATUS_KEY, Status};
 use crate::shelf::{Shelf, held};
 use crate::user::{User, UserError};
@@ -99,7 +99,7 @@ pub enum DashboardError {
 pub struct ServiceView {
     /// The operator's name for the service.
     pub name: String,
-    /// The repo this peer keeps for it: the calls.
+    /// The repo this peer keeps for it: the calls the gate let through.
     pub work: Shelf,
     /// The service peer's own repo: its tools, results and refusals.
     pub service: Watch,
@@ -162,6 +162,7 @@ impl From<UserError> for Refused {
     fn from(error: UserError) -> Refused {
         let status = match &error {
             UserError::NoService(_) => StatusCode::NOT_FOUND,
+            UserError::NotWaiting(_) => StatusCode::NOT_FOUND,
             UserError::Record(_) | UserError::OtherService { .. } => StatusCode::BAD_REQUEST,
             UserError::Custody(_) => StatusCode::UNPROCESSABLE_ENTITY,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
@@ -263,7 +264,8 @@ fn parsed(text: &str) -> Value {
 struct Seen {
     name: String,
     did: String,
-    caller: String,
+    /// The user's main repo: a call there waits, or was not let through.
+    main: String,
     calls: Vec<(Ref, Call)>,
     results: HashMap<String, ToolResult>,
     refusals: HashMap<String, Refusal>,
@@ -271,7 +273,6 @@ struct Seen {
     status: Option<Status>,
     rules: Option<Rules>,
     approvals: HashMap<String, Approval>,
-    control_rev: String,
     trouble: Option<String>,
 }
 
@@ -288,16 +289,14 @@ impl Seen {
             .approvals
             .get(&key)
             .filter(|approval| &approval.call == at);
-        let asks = self
-            .rules
-            .as_ref()
-            .is_some_and(|rules| rules.mode(&call.name) == MODE_ASK);
+        // a call in the main repo has not been written to the service
+        let kept = at.did() == self.main;
         let state = match (result, refusal, approval) {
             (Some(_), _, _) => "done",
             (None, Some(_), _) => "refused",
             (None, None, Some(approval)) if approval.approved => "approved",
             (None, None, Some(_)) => "denied",
-            (None, None, None) if asks => "waiting",
+            (None, None, None) if kept => "waiting",
             (None, None, None) => "running",
         };
         json!({
@@ -336,7 +335,6 @@ impl Seen {
             json!({
                 "tools": status.tools,
                 "unoffered": unoffered.collect::<Vec<_>>(),
-                "userRev": status.user_rev,
                 // the service peer's own page, and what it waits for.
                 // The address is the service's word: it is shown only
                 // when it is a page on this machine, never a link to
@@ -346,30 +344,21 @@ impl Seen {
                 "createdAt": status.created_at,
             })
         });
-        let read = self
-            .status
-            .as_ref()
-            .and_then(|status| status.user_rev.as_deref());
         let rules = self.rules.as_ref().map(|rules| {
             let tools = rules.tools.iter();
             let tools = tools.map(|rule| json!({ "name": rule.name, "mode": rule.mode }));
             json!({
                 "tools": tools.collect::<Vec<_>>(),
                 "otherwise": rules.otherwise,
-                "freshForSeconds": rules.fresh_for_seconds,
                 "createdAt": rules.created_at,
             })
         });
         json!({
             "name": self.name,
             "did": self.did,
-            // the repo whose calls the rules signed here let through
-            "caller": self.caller,
             "rules": rules,
             "tools": tools.collect::<Vec<_>>(),
             "status": status,
-            // whether the service decides from the rules as they are now
-            "rulesArrived": read == Some(self.control_rev.as_str()),
             "trouble": self.trouble,
         })
     }
@@ -385,7 +374,7 @@ impl Dashboard {
     pub fn new(user: Arc<User>, views: Views) -> Result<Dashboard, DashboardError> {
         let mut services = BTreeMap::new();
         for view in views.services {
-            if user.control(&view.name).is_none() {
+            if user.service(&view.name).is_none() {
                 return Err(DashboardError::Service(view.name));
             }
             services.insert(view.name.clone(), view);
@@ -404,27 +393,36 @@ impl Dashboard {
 
     async fn seen(&self, view: &ServiceView) -> Option<Seen> {
         let user = &self.0.user;
-        let control = user.control(&view.name)?;
-        let calls = view.work.held::<Call>().await;
-        let caller = view.work.did().to_owned();
+        user.service(&view.name)?;
+        let main = user.main();
+        let mut calls = view.work.held::<Call>().await;
         let service = view.service.read().await;
         let service = &*service;
+        // and the calls for this service kept in the main repo: one
+        // that was let through is in the service's repo under the same
+        // key, and shown from there
+        let kept = own::<Call>(main).await.into_iter().filter(|(at, call)| {
+            let sent = calls.iter().any(|(sent, _)| sent.rkey() == at.rkey());
+            call.tool.did() == service.did() && !sent
+        });
+        let kept: Vec<(Ref, Call)> = kept.collect();
+        calls.extend(kept);
         let keyed = |named: &Ref| named.rkey().to_owned();
         let results = held::<ToolResult>(service);
-        let refusals = held::<Refusal>(service);
+        // a refusal is the service's, of a call it read, or the gate's,
+        // of one it did not let through
+        let refusals = held::<Refusal>(service).into_iter();
+        let refusals = refusals.chain(own::<Refusal>(main).await);
         let status = service.get_record(Status::NSID, STATUS_KEY).ok().flatten();
-        let approvals = own::<Approval>(control).await;
-        let rules = own::<Rules>(control).await;
+        let approvals = own::<Approval>(main).await;
+        let rules = own::<Rules>(main).await;
         Some(Seen {
             name: view.name.clone(),
             did: service.did().to_owned(),
-            caller,
+            main: main.did().to_owned(),
             calls,
             results: results.into_iter().map(|(at, r)| (keyed(&at), r)).collect(),
-            refusals: refusals
-                .into_iter()
-                .map(|(at, r)| (keyed(&at), r))
-                .collect(),
+            refusals: refusals.map(|(at, r)| (keyed(&at), r)).collect(),
             tools: held::<Tool>(service)
                 .into_iter()
                 .map(|(_, tool)| tool)
@@ -432,13 +430,14 @@ impl Dashboard {
             status: status.and_then(|status| Status::read(&status).ok()),
             rules: rules
                 .into_iter()
-                .find(|(at, _)| at.rkey() == RULES_KEY)
+                .find(|(at, rules)| {
+                    at.rkey() == Rules::key(service.did()) && rules.service == service.did()
+                })
                 .map(|(_, r)| r),
             approvals: approvals
                 .into_iter()
                 .map(|(at, a)| (keyed(&at), a))
                 .collect(),
-            control_rev: control.repo().await.rev().to_owned(),
             trouble: view
                 .service
                 .following()
@@ -468,7 +467,7 @@ impl Dashboard {
                 .map(|(at, said)| (at.rkey().to_owned(), (at, said)))
                 .collect()
         };
-        let mut asks = own::<Ask>(inner.user.asks()).await;
+        let mut asks = own::<Ask>(inner.user.main()).await;
         // newest first: an ask's key is the time it was signed
         asks.reverse();
         let asks = asks.iter().map(|(at, ask)| {
@@ -547,7 +546,7 @@ impl Dashboard {
     }
 
     async fn take_back(&self, key: &str) -> Answer {
-        let asks = own::<Ask>(self.0.user.asks()).await;
+        let asks = own::<Ask>(self.0.user.main()).await;
         let Some((ask, _)) = asks.into_iter().find(|(at, _)| at.rkey() == key) else {
             return Err(Refused::new(StatusCode::NOT_FOUND, "there is no such ask"));
         };
@@ -572,27 +571,20 @@ impl Dashboard {
         let Some(tools) = tools.collect::<Option<Vec<_>>>() else {
             return Err(Refused::bad("each of `tools` has a `name` and a `mode`"));
         };
-        let fresh = match body.get("freshForSeconds") {
-            None | Some(Value::Null) => None,
-            Some(seconds) => {
-                let wrong = || Refused::bad("`freshForSeconds` is a whole number, or left out");
-                Some(seconds.as_i64().ok_or_else(wrong)?)
-            }
-        };
         let otherwise = match body.get("otherwise") {
             None | Some(Value::Null) => None,
             Some(Value::String(otherwise)) => Some(otherwise.as_str()),
-            Some(_) => return Err(Refused::bad("`otherwise` is \"ask\" or \"block\"")),
+            Some(_) => {
+                return Err(Refused::bad(
+                    "`otherwise` is \"allow\", \"ask\" or \"block\"",
+                ));
+            }
         };
         let rules = Rules {
             service: view.service.did().to_owned(),
-            // the one caller: the repo the concierge keeps for this
-            // service
-            callers: vec![Caller::of(view.work.did())],
             tools,
             // what the page did not say is asked about, never allowed
             otherwise: otherwise.unwrap_or(MODE_ASK).to_owned(),
-            fresh_for_seconds: fresh,
             created_at: clock::now(),
         };
         let signed = inner.user.set_rules(service, &rules).await?;
@@ -612,14 +604,17 @@ impl Dashboard {
         let Some(approved) = body.get("approved").and_then(Value::as_bool) else {
             return Err(Refused::bad("`approved` is true or false"));
         };
-        // a signature is for a call the user's peer has itself read,
-        // exactly as named: never for an address a page made up
-        let read = view.work.held::<Call>().await;
-        if !read.iter().any(|(at, _)| at == &call) {
+        // an answer is to a call that waits in the main repo for this
+        // service, exactly as named: never to an address a page made up
+        let kept = own::<Call>(inner.user.main()).await;
+        let waits = kept
+            .iter()
+            .any(|(at, kept)| at == &call && kept.tool.did() == view.service.did());
+        if !waits {
             let why = "no such call is waiting: it may have been taken back, or have changed";
             return Err(Refused::new(StatusCode::NOT_FOUND, why));
         }
-        let signed = inner.user.approve(service, &call, approved).await?;
+        let signed = inner.user.approve(&call, approved).await?;
         done(&json!({ "approval": named(&signed) }))
     }
 

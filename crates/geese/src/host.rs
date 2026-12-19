@@ -2,7 +2,8 @@
 //!
 //! Reading is granted for a whole repo, never for one record. So a peer
 //! keeps a repo for every audience it has: the user's peer keeps one for
-//! the calls to each service and another for that service's rules. Geese calls such a repo a **desk**. Each desk has
+//! the calls to each service, one for the requests to each model, and a
+//! main one nobody else reads. Geese calls such a repo a **desk**. Each desk has
 //! a key of its own, minted when the desk is first opened and kept in the
 //! peer's state folder, and a list of readers that is itself a set of
 //! signed records in the desk.

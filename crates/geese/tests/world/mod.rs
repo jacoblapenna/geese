@@ -28,7 +28,7 @@ use geese::host::{Host, Reader};
 use geese::inference::{Conversation, Inference, Model, ModelError, Proposal};
 use geese::mcp::{Program, Stdio};
 use geese::records::{Call, InferenceRequest, InferenceResult, ProposedCall, Record, Ref};
-use geese::rules::{Caller, MODE_BLOCK, Rules, ToolRule};
+use geese::rules::{MODE_BLOCK, Rules, ToolRule};
 use geese::service::Service;
 use geese::shelf::Shelf;
 use geese::user::User;
@@ -102,13 +102,11 @@ impl<E> Drop for Running<E> {
     }
 }
 
-/// One service peer, and the two repos the user's peer keeps for it.
+/// One service peer, and the repo the user's peer keeps for it.
 pub struct Seat {
     pub name: String,
     pub host: Host,
-    /// The user's rules and approvals for this service.
-    pub control: RepoHandle,
-    /// The calls to this service.
+    /// The calls to this service that the gate let through.
     pub work: RepoHandle,
     /// The service peer's own repo.
     pub desk: RepoHandle,
@@ -118,8 +116,8 @@ pub struct Seat {
 pub struct Cast {
     pub folder: tempfile::TempDir,
     pub user: Host,
-    /// Where the user asks.
-    pub asks: RepoHandle,
+    /// The user's main repo: asks, rules, approvals, calls that wait.
+    pub main: RepoHandle,
     /// Where the concierge says how each ask stands.
     pub report: RepoHandle,
     /// Where the concierge asks the model.
@@ -154,31 +152,29 @@ impl Cast {
         let folder = tempfile::tempdir().unwrap();
         let (user, user_reads) = open(&folder, "user").await;
         let (model, model_reads) = open(&folder, "model").await;
-        // the user's peer is the concierge: it keeps the asks and how
-        // each stands for itself, and a repo for each peer it works with
-        let asks = user.desk("asks").await.unwrap();
+        // the user's peer is the concierge: it keeps a main repo and
+        // how each ask stands for itself, and a repo for each peer it
+        // works with
+        let main = user.desk("main").await.unwrap();
         let report = user.desk("report").await.unwrap();
         let requests = user.desk("requests-model").await.unwrap();
         user.admit("requests-model", &model_reads).await.unwrap();
         let proposals = model.desk("proposals").await.unwrap();
         model.admit("proposals", &user_reads).await.unwrap();
         let archive = Archive::open(&folder.path().join("archive")).unwrap();
-        let mut me = User::new(asks.clone(), archive);
+        let mut me = User::new(main.clone(), archive);
         let mut seats = Vec::new();
         for name in services {
             let (host, reads) = open(&folder, name).await;
-            let (rules, calls) = (format!("rules-{name}"), format!("calls-{name}"));
-            let control = user.desk(&rules).await.unwrap();
-            user.admit(&rules, &reads).await.unwrap();
+            let calls = format!("calls-{name}");
             let work = user.desk(&calls).await.unwrap();
             user.admit(&calls, &reads).await.unwrap();
             let desk = host.desk("service").await.unwrap();
             host.admit("service", &user_reads).await.unwrap();
-            me = me.with_service(name, control.clone(), desk.did());
+            me = me.with_service(name, desk.did());
             seats.push(Seat {
                 name: (*name).to_owned(),
                 host,
-                control,
                 work,
                 desk,
                 key: reads.wg_public_key,
@@ -187,7 +183,7 @@ impl Cast {
         Cast {
             folder,
             user,
-            asks,
+            main,
             report,
             requests,
             model,
@@ -214,7 +210,8 @@ impl Cast {
             Watch::start(did, wire, None, quick()).unwrap()
         };
         let mut concierge = Concierge::new(
-            self.own(&self.asks),
+            self.main.clone(),
+            self.me.asked(),
             self.report.clone(),
             self.requests.clone(),
             watch(&self.model, self.proposals.did()),
@@ -229,7 +226,7 @@ impl Cast {
 
     pub fn start_concierge(&self) -> Running<ConciergeError> {
         let concierge = self.concierge();
-        assert!(format!("{concierge:?}").contains(self.asks.did()));
+        assert!(format!("{concierge:?}").contains(self.main.did()));
         Running(tokio::spawn(concierge.run()))
     }
 
@@ -251,13 +248,9 @@ impl Cast {
             let (wire, _) = Wire::new(&self.user, &seat.key, seat.work.did());
             let calls = Watch::start(seat.work.did(), wire, None, quick()).unwrap();
             self.reading.lock().unwrap().push(calls.changes());
-            let (wire, _) = Wire::new(&self.user, &seat.key, seat.control.did());
             let state = self.folder.path().join(&seat.name);
-            let control =
-                Watch::start_frozen(seat.control.did(), wire, &state.join("control"), quick())
-                    .unwrap();
             let server = Stdio::start(&standin()).await.unwrap();
-            let service = Service::new(seat.desk.clone(), server, calls, control, &state)
+            let service = Service::new(seat.desk.clone(), server, calls, &state)
                 .listening_every(Duration::from_millis(20));
             running.push(Running(tokio::spawn(service.run())));
         }
@@ -274,10 +267,8 @@ impl Cast {
             });
             let rules = Rules {
                 service: seat.desk.did().to_owned(),
-                callers: vec![Caller::of(seat.work.did())],
                 tools: tools.collect(),
                 otherwise: MODE_BLOCK.to_owned(),
-                fresh_for_seconds: None,
                 created_at: geese::clock::now(),
             };
             self.me.set_rules(&seat.name, &rules).await.unwrap();
@@ -375,7 +366,7 @@ impl Cast {
         read.collect()
     }
 
-    /// Every call the concierge has made of a service, oldest first.
+    /// Every call written in the repo a service reads, oldest first.
     pub async fn calls(&self, seat: usize) -> Vec<(Ref, Call)> {
         let work = &self.seats[seat].work;
         let repo = work.repo().await;
@@ -386,6 +377,27 @@ impl Cast {
             (named, Call::read(&record).unwrap())
         });
         read.collect()
+    }
+
+    /// Every call kept in the user's main repo, oldest first: the ones
+    /// that wait for the user, and the ones not let through.
+    pub async fn kept(&self) -> Vec<(Ref, Call)> {
+        let repo = self.main.repo().await;
+        let held = repo.list_records(Call::NSID).into_iter();
+        let read = held.map(|(rkey, _)| {
+            let record = repo.get_record(Call::NSID, &rkey).unwrap().unwrap();
+            let named = Ref::to(self.main.did(), Call::NSID, &rkey, &record).unwrap();
+            (named, Call::read(&record).unwrap())
+        });
+        read.collect()
+    }
+
+    /// The first call that waits in the main repo.
+    pub async fn first_kept(&self) -> (Ref, Call) {
+        wait_for("a call to be kept", async || {
+            self.kept().await.into_iter().next()
+        })
+        .await
     }
 
     pub async fn first_call(&self, seat: usize) -> (Ref, Call) {
@@ -405,9 +417,8 @@ impl Cast {
     }
 
     /// The user answers a call.
-    pub async fn approve(&self, seat: usize, call: &Ref) {
-        let name = &self.seats[seat].name;
-        self.me.approve(name, call, true).await.unwrap();
+    pub async fn approve(&self, call: &Ref) {
+        self.me.approve(call, true).await.unwrap();
     }
 
     /// The model peer writes `proposal` as its answer to `request`.
@@ -431,9 +442,9 @@ impl Cast {
     /// them.
     pub async fn records(&self) -> Records {
         let mut records = Records::new();
-        let mut repos = vec![&self.asks, &self.requests, &self.proposals, &self.report];
+        let mut repos = vec![&self.main, &self.requests, &self.proposals, &self.report];
         for seat in &self.seats {
-            repos.extend([&seat.work, &seat.desk, &seat.control]);
+            repos.extend([&seat.work, &seat.desk]);
         }
         for repo in repos {
             let mut mirror = RepoMirror::new(repo.did(), KeyResolver);

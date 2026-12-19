@@ -254,15 +254,9 @@ async fn three_config_files_make_an_install_that_answers() {
     assert_eq!(me.peer.card().role, "user");
     let desks =
         |stood: &Stood| -> Vec<String> { stood.peer.card().desks.keys().cloned().collect() };
-    // the user's peer is the concierge: what it asks and how that
-    // stands are its own, and each other peer has a repo of its own
-    let mine = [
-        "asks",
-        "calls-standin",
-        "report",
-        "requests-model",
-        "rules-standin",
-    ];
+    // the user's peer is the concierge: its main repo and how each ask
+    // stands are its own, and each other peer has one repo of its own
+    let mine = ["calls-standin", "main", "report", "requests-model"];
     assert_eq!(desks(&me), mine);
     assert_eq!(desks(&thinker), ["proposals"]);
     assert_eq!(desks(&tool), ["service"]);
@@ -324,7 +318,8 @@ async fn three_config_files_make_an_install_that_answers() {
         }
     }
     assert!(at.join("me/places").read_dir().unwrap().count() >= 2);
-    assert!(at.join("standin/control").exists());
+    // a service peer keeps no copy of anything the user decided
+    assert!(!at.join("standin/control").exists());
     // a service peer and a model peer were introduced to the user's
     // peer and to nobody else
     for (peer, other) in [("standin", "model"), ("model", "standin")] {
@@ -386,7 +381,6 @@ async fn a_peer_started_again_is_the_same_peer_and_drops_readers_no_longer_named
     tools_of(&base, "two").await;
     drop(first);
     assert_eq!(readers("me", "calls-two").await, 1);
-    assert_eq!(readers("me", "rules-two").await, 1);
 
     // the same folders are the same peers, with the same desks; and the
     // service the config no longer names is read by nobody
@@ -394,9 +388,8 @@ async fn a_peer_started_again_is_the_same_peer_and_drops_readers_no_longer_named
     assert_eq!(again.0.did, cards.0.did);
     assert_eq!(again.1.wg_public_key, cards.1.wg_public_key);
     assert_eq!(again.0.desks["calls-one"], cards.0.desks["calls-one"]);
-    assert_eq!(again.0.desks["asks"], cards.0.desks["asks"]);
+    assert_eq!(again.0.desks["main"], cards.0.desks["main"]);
     assert!(!again.0.desks.contains_key("calls-two"));
-    assert!(!again.0.desks.contains_key("rules-two"));
     let base = format!("http://{}", second[0].dashboard().unwrap());
     let names = state(&base, "the services", |state| {
         let services = state["services"].as_array()?;
@@ -414,12 +407,11 @@ async fn a_peer_started_again_is_the_same_peer_and_drops_readers_no_longer_named
     assert_eq!(done["answer"], "The tool said: honk");
     drop(second);
     assert_eq!(readers("me", "calls-two").await, 0);
-    assert_eq!(readers("me", "rules-two").await, 0);
     assert_eq!(readers("me", "calls-one").await, 1);
-    assert_eq!(readers("me", "rules-one").await, 1);
     assert_eq!(readers("me", "requests-model").await, 1);
-    // what the user asked, and how it stands, nobody else reads
-    assert_eq!(readers("me", "asks").await, 0);
+    // the main repo, where the user asks and says what each service
+    // may do, and how each ask stands, nobody else reads
+    assert_eq!(readers("me", "main").await, 0);
     assert_eq!(readers("me", "report").await, 0);
 }
 

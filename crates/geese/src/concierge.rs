@@ -9,15 +9,17 @@
 //! 1. An [`InferenceRequest`] to the model peer it thinks with, carrying
 //!    the user's words and a copy of every tool the services offer.
 //! 2. When the model's proposal comes back, a [`Call`] for each tool
-//!    call proposed, in the repo it keeps for that tool's service. A
-//!    call is only ever made for a tool the model was shown, and it
-//!    names the proposal it came from.
+//!    call proposed, handed to the gate ([`crate::gate`]). A call is
+//!    only ever made for a tool the model was shown, and it names the
+//!    proposal it came from.
 //! 3. When every call has ended, in a result or in a refusal, the next
 //!    request, carrying those. And so on until the model stops.
 //!
-//! Whether a call runs is not the concierge's to say. The service peer
-//! decides that from the user's rules, and a call that waits on the
-//! user's approval waits there. The concierge only ever asks.
+//! Whether a call is sent is not the loop's to say. The gate decides
+//! that from the user's rules, each time, and it alone writes in a repo
+//! a service reads. A call the rules hold for the user waits in the
+//! user's main repo, and one they do not let through ends there in a
+//! refusal the model is shown. The loop only ever asks.
 //!
 //! What it promises:
 //!
@@ -30,8 +32,8 @@
 //!   in a repo the user reads: working, done with the proposal that is
 //!   the answer, or stopped and why.
 //! - **An ask taken back stops.** When the user deletes an ask, its work
-//!   is stopped and the calls nobody has answered are deleted. Once the
-//!   service peer has read that, an approval approves nothing.
+//!   is stopped and the calls nobody has answered are deleted, the ones
+//!   waiting for the user included. An approval then approves nothing.
 //! - **Stopped work leaves nothing waiting.** However work is stopped,
 //!   its calls that nobody has answered are deleted too.
 //! - **It does not start old work.** An ask older than a set age that
@@ -55,8 +57,9 @@ use thiserror::Error;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
-use crate::archive::{Archive, WriteError};
+use crate::archive::{Archive, WriteError, write_filed};
 use crate::clock;
+use crate::gate::{Gate, GateError, Passed};
 use crate::records::{
     Ask, Call, CarriedRefusal, CarriedResult, FINISH_CALLS, FINISH_ERROR, FINISH_LENGTH,
     InferenceRequest, InferenceResult, Invalid, OfferedTool, Record, Ref, Tool, ToolResult,
@@ -151,12 +154,41 @@ pub enum ConciergeError {
     Watch(String),
 }
 
+impl From<WriteError> for ConciergeError {
+    fn from(error: WriteError) -> Self {
+        match error {
+            WriteError::Desk(error) => error.into(),
+            WriteError::Repo(error) => error.into(),
+            WriteError::Unfiled {
+                record,
+                why,
+                undone,
+            } => ConciergeError::Unfiled {
+                record,
+                why,
+                undone,
+            },
+        }
+    }
+}
+
+impl From<GateError> for ConciergeError {
+    fn from(error: GateError) -> Self {
+        match error {
+            GateError::Write(error) => error.into(),
+            GateError::Desk(error) => error.into(),
+            GateError::Repo(error) => error.into(),
+            GateError::Record(error) => error.into(),
+            // the loop asks the gate only for services it gave it
+            GateError::NoService(name) => ConciergeError::Watch(name),
+        }
+    }
+}
+
 /// A service, as the concierge knows it.
 struct Seat {
     /// The operator's name for it.
     name: String,
-    /// The repo the concierge writes this service's calls in.
-    work: RepoHandle,
     /// The service peer's own repo: its tools and its answers.
     service: Watch,
 }
@@ -174,6 +206,9 @@ struct Made {
     seat: usize,
     named: Ref,
     id: String,
+    /// Whether it is kept in the main repo and not in the service's:
+    /// it waits for the user, or it was not let through.
+    kept: bool,
 }
 
 /// What the concierge has written, read once for a pass over the asks.
@@ -191,6 +226,9 @@ struct Written {
 pub struct Concierge {
     asks: Shelf,
     archive: Option<Archive>,
+    /// The only way to a repo a service reads. The loop holds none of
+    /// those repos itself.
+    gate: Gate,
     report: RepoHandle,
     requests: RepoHandle,
     proposals: Watch,
@@ -213,15 +251,23 @@ impl std::fmt::Debug for Concierge {
 impl Concierge {
     /// A concierge for one user, thinking with one model.
     ///
-    /// - `asks` is the repo the user's asks are in: one this peer keeps
-    ///   itself, or one it follows.
+    /// - `main` is the user's main repo: the asks are there, and the
+    ///   rules and approvals the gate reads. `changed` is told whenever
+    ///   it is written.
     /// - `report` is the repo the concierge keeps for the user, where
     ///   it says how each ask's work stands.
     /// - `requests` is the repo the concierge keeps for its model peer,
     ///   and `proposals` watches that model peer's own repo.
-    pub fn new(asks: Shelf, report: RepoHandle, requests: RepoHandle, proposals: Watch) -> Self {
+    pub fn new(
+        main: RepoHandle,
+        changed: Arc<Notify>,
+        report: RepoHandle,
+        requests: RepoHandle,
+        proposals: Watch,
+    ) -> Self {
         Concierge {
-            asks,
+            gate: Gate::new(main.clone()),
+            asks: Shelf::Own(main, changed),
             archive: None,
             report,
             requests,
@@ -233,13 +279,14 @@ impl Concierge {
     }
 
     /// Add a service to ask for work: `name` is the operator's name for
-    /// it, `work` the repo the concierge keeps for it, and `service`
-    /// watches the service peer's own repo.
+    /// it, `calls` the repo this peer keeps for it, and `service`
+    /// watches the service peer's own repo. The repo of calls goes
+    /// behind the gate, and is written nowhere else.
     #[must_use]
-    pub fn with_service(mut self, name: &str, work: RepoHandle, service: Watch) -> Self {
+    pub fn with_service(mut self, name: &str, calls: RepoHandle, service: Watch) -> Self {
+        self.gate = self.gate.with_service(name, service.did(), calls);
         self.seats.push(Seat {
             name: name.to_owned(),
-            work,
             service,
         });
         self
@@ -251,6 +298,7 @@ impl Concierge {
     /// else follows this peer's own repos to keep them.
     #[must_use]
     pub fn filing(mut self, archive: Archive) -> Self {
+        self.gate = self.gate.filing(archive.clone());
         self.archive = Some(archive);
         self
     }
@@ -358,20 +406,7 @@ impl Concierge {
         rkey: &str,
         record: Value,
     ) -> Result<(), ConciergeError> {
-        let Some(archive) = &self.archive else {
-            desk.put_record(nsid, rkey, record).await?;
-            return Ok(());
-        };
-        match archive.write(desk, nsid, rkey, record).await {
-            Ok(()) => Ok(()),
-            Err(WriteError::Desk(error)) => Err(error.into()),
-            Err(WriteError::Repo(error)) => Err(error.into()),
-            Err(WriteError::Unfiled { why, undone }) => Err(ConciergeError::Unfiled {
-                record: format!("at://{}/{nsid}/{rkey}", desk.did()),
-                why,
-                undone,
-            }),
-        }
+        Ok(write_filed(self.archive.as_ref(), desk, nsid, rkey, record).await?)
     }
 
     /// Everything the concierge has written, read from its own repos.
@@ -391,26 +426,41 @@ impl Concierge {
                 of.push((named, request));
             }
         }
+        // the calls that are in a service's repo, by seat and key
+        let mut sent = HashSet::new();
         for (seat, at) in self.seats.iter().zip(0..) {
-            let repo = seat.work.repo().await;
-            for (rkey, cid) in repo.list_records(Call::NSID) {
-                let Some(record) = repo.get_record(Call::NSID, &rkey)? else {
-                    continue;
-                };
-                let Ok(call) = Call::read(&record) else {
-                    continue;
-                };
+            for (named, call) in self.gate.written(&seat.name).await? {
+                sent.insert((at, named.rkey().to_owned()));
                 let made = Made {
                     seat: at,
-                    named: named(seat.work.did(), Call::NSID, &rkey, &cid),
+                    named,
                     id: call.id,
+                    kept: false,
                 };
-                written
-                    .calls
-                    .entry(call.proposal.key())
-                    .or_default()
-                    .push(made);
+                let of = written.calls.entry(call.proposal.key()).or_default();
+                of.push(made);
             }
+        }
+        // and the ones kept in the main repo: waiting for the user, or
+        // not let through. One that waited and was let through is in
+        // the service's repo under the same key, and counted there
+        for (named, call) in self.gate.kept().await {
+            let mut seats = self.seats.iter();
+            let seat = seats.position(|seat| seat.service.did() == call.tool.did());
+            let Some(seat) = seat else {
+                continue;
+            };
+            if sent.contains(&(seat, named.rkey().to_owned())) {
+                continue;
+            }
+            let made = Made {
+                seat,
+                named,
+                id: call.id,
+                kept: true,
+            };
+            let of = written.calls.entry(call.proposal.key()).or_default();
+            of.push(made);
         }
         let repo = self.report.repo().await;
         for (rkey, _) in repo.list_records(Work::NSID) {
@@ -697,7 +747,7 @@ impl Concierge {
                 created_at: clock::now(),
             };
             match record.record() {
-                Ok(record) => wanted.push((seat, &call.id, record)),
+                Ok(_) => wanted.push((seat, &call.id, record)),
                 Err(invalid) => {
                     return Ok(Stands::Stopped(format!(
                         "a call the model proposed cannot be written: {invalid}"
@@ -707,42 +757,69 @@ impl Concierge {
         }
         let mut results = Vec::new();
         let mut refusals = Vec::new();
-        let mut waiting = 0;
+        let (mut waiting, mut on_user) = (0, 0);
         for (seat, id, record) in wanted {
             let made = written.calls.get(&proposal.key());
             let made = made.and_then(|made| made.iter().find(|made| &made.id == id));
-            let made = match made {
-                Some(made) => made.clone(),
+            let name = self.seats[seat].name.clone();
+            // a call not made yet goes to the gate, and one the gate
+            // kept is looked at again: the user may have answered
+            let passed = match made {
+                Some(made) if !made.kept => Passed::Written(made.named.clone()),
+                Some(made) => self.gate.settle(&name, &made.named).await?,
                 None => {
                     let rkey = generate_tid();
-                    let work = &self.seats[seat].work;
-                    let named =
-                        Ref::to(work.did(), Call::NSID, &rkey, &record).map_err(|error| {
-                            Invalid {
-                                nsid: Call::NSID,
-                                message: error.to_string(),
-                            }
-                        })?;
-                    self.write(work, Call::NSID, &rkey, record).await?;
+                    self.gate.commit_to_service(&name, &rkey, &record).await?
+                }
+            };
+            let (named, kept) = match &passed {
+                Passed::Written(named) => (named.clone(), false),
+                Passed::Held(named) => (named.clone(), true),
+                Passed::Refused { said, .. } => (said.call.clone(), true),
+            };
+            if made.is_none_or(|made| made.kept != kept || made.named != named) {
+                let now = Made {
+                    seat,
+                    named: named.clone(),
+                    id: id.clone(),
+                    kept,
+                };
+                let of = written.calls.entry(proposal.key()).or_default();
+                of.retain(|made| &made.id != id);
+                of.push(now);
+            }
+            match passed {
+                Passed::Held(_) => on_user += 1,
+                Passed::Refused { refusal, said } => refusals.push(CarriedRefusal {
+                    refusal,
+                    call: said.call,
+                    id: id.clone(),
+                    reason: said.reason,
+                    detail: said.detail,
+                }),
+                Passed::Written(named) => {
                     let made = Made {
                         seat,
                         named,
                         id: id.clone(),
+                        kept: false,
                     };
-                    let of = written.calls.entry(proposal.key()).or_default();
-                    of.push(made.clone());
-                    made
+                    let service = self.seats[seat].service.read().await;
+                    match ended(&service, &made) {
+                        Some(Ended::Result(result)) => results.push(result),
+                        Some(Ended::Refusal(refusal)) => refusals.push(refusal),
+                        None => waiting += 1,
+                    }
                 }
-            };
-            let service = self.seats[made.seat].service.read().await;
-            match ended(&service, &made) {
-                Some(Ended::Result(result)) => results.push(result),
-                Some(Ended::Refusal(refusal)) => refusals.push(refusal),
-                None => waiting += 1,
             }
         }
+        let all = proposed.calls.len();
+        if on_user > 0 {
+            return Ok(Stands::Working(format!(
+                "waiting on you to answer {on_user} of {all} calls"
+            )));
+        }
         if waiting > 0 {
-            let all = proposed.calls.len();
             return Ok(Stands::Working(format!(
                 "waiting on {waiting} of {all} calls to be answered"
             )));
@@ -767,11 +844,19 @@ impl Concierge {
             };
             for made in written.calls.get(&proposal.key()).into_iter().flatten() {
                 let seat = &self.seats[made.seat];
-                let answered = ended(&*seat.service.read().await, made).is_some();
-                if !answered {
-                    seat.work
-                        .delete_record(Call::NSID, made.named.rkey())
-                        .await?;
+                // a call kept in the main repo is taken back unless it
+                // ended there, in a refusal: then it is part of the
+                // trail. One in the service's repo is taken back unless
+                // the service answered it
+                let ended = match made.kept {
+                    true => {
+                        let passed = self.gate.settle(&seat.name, &made.named).await?;
+                        !matches!(passed, Passed::Held(_))
+                    }
+                    false => ended(&*seat.service.read().await, made).is_some(),
+                };
+                if !ended {
+                    self.gate.take_back(&seat.name, &made.named).await?;
                 }
             }
         }

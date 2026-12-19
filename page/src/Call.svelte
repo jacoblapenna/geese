@@ -73,13 +73,13 @@
   <pre aria-label="Arguments">{api.shown(call.arguments)}</pre>
 
   {#if call.needsYou && !signs}
-    <p class="small muted">It waits for your signature, at the top of this page.</p>
+    <p class="small muted">It waits for your answer, at the top of this page.</p>
   {:else if call.needsYou}
     <div class="row">
       <button class="primary" disabled={busy} onclick={() => sign(true)}>Approve and sign</button>
       <button disabled={busy} onclick={() => sign(false)}>Deny</button>
       <span class="muted small">
-        Your signature is for this exact call. The service runs nothing without it.
+        Your answer is for this exact call. The service is not told of it until you say yes.
       </span>
     </div>
   {/if}
@@ -92,7 +92,7 @@
   {/if}
   {#if call.refusal}
     <p class="small trouble">
-      Refused by the service ({call.refusal.reason}): {call.refusal.detail}
+      No result ({call.refusal.reason}): {call.refusal.detail}
     </p>
   {/if}
 

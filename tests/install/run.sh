@@ -89,7 +89,7 @@ if [ "$reason" != '"no-rules"' ]; then
 fi
 page PUT /api/services/standin/rules \
     -d '{"tools": [{"name": "echo", "mode": "ask"}], "otherwise": "block"}' | jq -e '.rules.uri' >/dev/null
-until_state "the rules to arrive" '.services[0].rulesArrived' 60 >/dev/null
+until_state "the rules to show" '.services[0].rules.createdAt' 60 >/dev/null
 first=$(ask)
 call=$(until_state "a call that waits on the user" \
     ".asks[] | select(.ask.uri == \"$first\") | .calls[0] | select(.needsYou) | .call" 90)
@@ -123,7 +123,7 @@ echo "5. the user blocks the tool, and the service stops running it"
 page PUT /api/services/standin/rules \
     -d '{"tools": [{"name": "echo", "mode": "block"}], "otherwise": "block"}' | jq -e '.rules.uri' >/dev/null
 until_state "the tool to show as blocked" \
-    '.services[0] | select(.rulesArrived) | .tools[] | select(.name == "echo" and .mode == "block")' 60 >/dev/null
+    '.services[0] | .tools[] | select(.name == "echo" and .mode == "block")' 60 >/dev/null
 second=$(ask)
 refused=$(until_state "the call to be refused" \
     ".asks[] | select(.ask.uri == \"$second\") | .calls[0] | select(.state == \"refused\") | .refusal" 90)
