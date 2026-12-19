@@ -92,6 +92,34 @@ What the walk does not prove, said plainly:
   a walk that starts from a call cannot see a call that was removed.
   Workaround 4 is the answer to that: the user's peer keeps what it saw.
 
+### The answer starts at no, and a yes is a signed record
+
+**Built**, as the records and the decision (`geese::rules::decide`). The
+service peer that runs it comes next.
+
+What a service may do is a record the user signs: which tools run
+unasked, which need an approval each time, which never run, whose calls
+count, and how long the service may keep acting after the user was last
+seen. With no such record a service peer runs nothing. A tool the record
+does not name is never allowed: it is asked about or blocked, so a tool
+a server adds next month cannot run until the user has seen it.
+
+An approval is a record too, signed by the user's key, naming one call
+by address and hash. It cannot be replayed for another call, or stretched
+to cover that call with other arguments, because then the hash is
+another.
+
+Compare the usual agent: approval is a click in the agent's own window,
+enforced by the agent, the thing being supervised. Here the service's
+side checks the user's signature before it acts, and the model and the
+assistant between them hold no key that can make one. What an MCP server
+says about its own tools ("read-only") plays no part in the decision.
+
+Stopping a service is deleting a record, and so is letting it go stale:
+the user sets how long each service may act without them, and a user who
+stops showing up stops the service. No token has to be revoked anywhere
+for the assistant to lose its reach.
+
 ## Workarounds
 
 ### 1. Logging in to a service
@@ -233,3 +261,24 @@ check holds every copy to its original.
   peer acts on a record that passed only the first. Nothing to change in
   FastATP: a schema language that could say all of this would no longer
   be atproto's.
+
+### 9. A list of DIDs wrapped in objects
+
+**Built** (`Caller` in `geese::rules`).
+
+- **What.** The rules name the repos whose calls a service may honour.
+  That is a list of DIDs, and it is written as a list of one-field
+  objects (`[{"repo": "did:key:..."}]`), each holding one DID.
+- **Whose limit.** FastATP's Rust derive. A lexicon can say what the
+  items of an array are, but the derive cannot: a format on a
+  `Vec<String>` does not compile. FastATP's own syntax checks are not
+  public in the `fastatp` crate either, so the application cannot run
+  the DID check itself without copying it.
+- **Cost.** A wire shape with a wrapper nobody asked for, fixed from the
+  first record written.
+- **What it says.** A small gap, and squarely in FastATP: Python's
+  `list[Did]` says this in one line. The fix is on-philosophy (the
+  derive covering more of the Lexicon language it already implements)
+  and is to be raised with FastATP; no public issue is open for it yet.
+  Until it lands the wrapper is the honest form, because a list the
+  lexicon cannot check is worse.
