@@ -356,13 +356,37 @@ async fn a_host_on_the_tunnel_admits_readers_and_keeps_the_peers_it_reaches() {
 fn a_key_half_written_is_never_taken_for_a_key() {
     // a write cut short leaves its scratch file, not the key
     let state = tempfile::tempdir().unwrap();
-    std::fs::write(state.path().join("wg.key.new"), "half a k").unwrap();
+    let scratch = state.path().join("wg.key.new");
+    std::fs::write(&scratch, "half a k").unwrap();
+    std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o644)).unwrap();
     let (machine, run) = machine();
 
     Tunnel::up_with(state.path(), "wg0", 51820, run).unwrap();
 
     assert!(ran(&machine).contains(&"wg genkey".to_owned()));
-    let kept = std::fs::read_to_string(state.path().join("wg.key")).unwrap();
+    let key_file = state.path().join("wg.key");
+    let kept = std::fs::read_to_string(&key_file).unwrap();
     assert!(kept.starts_with("cHJpdmF0ZSBrZXk"));
-    assert!(!state.path().join("wg.key.new").exists());
+    assert!(!scratch.exists());
+    // and the key did not inherit what the leftover allowed
+    let mode = std::fs::metadata(&key_file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn a_link_left_where_the_key_is_written_is_not_followed() {
+    let state = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let target = elsewhere.path().join("readable-by-others");
+    std::fs::write(&target, "untouched").unwrap();
+    std::os::unix::fs::symlink(&target, state.path().join("wg.key.new")).unwrap();
+    let (_, run) = machine();
+
+    Tunnel::up_with(state.path(), "wg0", 51820, run).unwrap();
+
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
+    let key_file = state.path().join("wg.key");
+    assert!(!key_file.is_symlink());
+    let mode = std::fs::metadata(&key_file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
 }

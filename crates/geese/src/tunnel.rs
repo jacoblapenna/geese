@@ -281,10 +281,16 @@ fn keep_key(path: &Path, private: &str) -> std::io::Result<()> {
     let mut beside = path.as_os_str().to_owned();
     beside.push(".new");
     let beside = PathBuf::from(beside);
+    // whatever was left there goes first, itself and never what it points
+    // to. The file is then made new, which a link put in its place fails,
+    // so the key is only ever written to a file made here at 0600.
+    match std::fs::remove_file(&beside) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
     let mut file = std::fs::OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .mode(0o600)
         .open(&beside)?;
     writeln!(file, "{private}")?;
