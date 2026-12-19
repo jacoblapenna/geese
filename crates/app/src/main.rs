@@ -68,6 +68,15 @@ fn main() {
     let scenes: &[Scene] = &[
         ("connecting", connecting),
         ("running", |state| state.phase = model::sample()),
+        ("services", |state| {
+            state.phase = model::sample();
+            state.services = true;
+        }),
+        ("walked", |state| {
+            state.phase = model::sample();
+            let (call, walk) = model::sample_walk();
+            state.show(Shown::Walked(call, walk));
+        }),
     ];
     let app = App::new(AppSpec {
         scenes,

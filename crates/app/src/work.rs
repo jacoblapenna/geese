@@ -9,17 +9,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use geese::clock;
 use geese::config::{Config, Role};
 use geese::connect::Connections;
+use geese::custody::Trace;
 use geese::dashboard::Dashboard;
 use geese::host::Host;
 use geese::peer::{Peer, Say, Tempo};
 use geese::records::Ref;
+use geese::rules::{MODE_ASK, Rules, ToolRule};
 use geese::serve::serve_inside;
 use geese::userspace::Userspace;
+use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::model::{Look, Named, Phase, Seat};
+use crate::model::{Look, Named, Phase, Seat, Step, Walk};
 
 /// What the window is told.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,6 +32,8 @@ pub enum Shown {
     Phase(Phase),
     /// Something the user did could not be done: what, and why.
     Refused(Tell, String),
+    /// A call, walked back to the words it came from.
+    Walked(Named, Walk),
 }
 
 /// What the user did in the window.
@@ -44,6 +50,17 @@ pub enum Tell {
         /// Whether it may run.
         approved: bool,
     },
+    /// Said what a service may do with one of its tools.
+    Rule {
+        /// The service.
+        service: String,
+        /// The tool, by the service's name for it.
+        tool: String,
+        /// `allow`, `ask` or `block`.
+        mode: String,
+    },
+    /// Asked where a call came from.
+    Walk(Named),
 }
 
 /// How the window is told.
@@ -131,11 +148,11 @@ async fn run(config: &Path, show: &Show, mut told: UnboundedReceiver<Tell>) -> S
                 why = running.stopped() => return Err(said(&why)),
                 _ = look.tick() => {}
                 tell = told.recv() => match tell {
-                    Some(tell) => {
-                        if let Err(why) = act(&view, tell.clone()).await {
-                            show(Shown::Refused(tell, why));
-                        }
-                    }
+                    Some(tell) => match act(&view, tell.clone()).await {
+                        Ok(None) => {}
+                        Ok(Some(found)) => show(found),
+                        Err(why) => show(Shown::Refused(tell, why)),
+                    },
                     // the window has gone, and the peer goes with it
                     None => return Err("the window closed".to_owned()),
                 },
@@ -164,24 +181,113 @@ fn seated(connections: &Connections, seats: &[(String, &'static str)]) -> Vec<Se
     seats.iter().map(seat).collect()
 }
 
-/// Do what the user did in the window, as the user.
-async fn act(view: &Dashboard, tell: Tell) -> Result<(), String> {
+/// Do what the user did in the window, as the user. Answers with
+/// anything found that the window is to show.
+async fn act(view: &Dashboard, tell: Tell) -> Result<Option<Shown>, String> {
+    let said = |error: &dyn std::fmt::Display| error.to_string();
+    let named = |call: Named| Ref {
+        uri: call.uri,
+        cid: call.cid,
+    };
     match tell {
         Tell::Ask(words) => {
             let asked = view.user().ask(&words).await;
-            asked.map(drop).map_err(|error| error.to_string())
+            asked.map(|_| None).map_err(|e| said(&e))
         }
         Tell::Decide {
             service,
             call,
             approved,
         } => {
-            let call = Ref {
-                uri: call.uri,
-                cid: call.cid,
-            };
-            let signed = view.decide(&service, &call, approved).await;
-            signed.map(drop).map_err(|error| error.to_string())
+            let signed = view.decide(&service, &named(call), approved).await;
+            signed.map(|_| None).map_err(|e| said(&e))
+        }
+        Tell::Rule {
+            service,
+            tool,
+            mode,
+        } => {
+            let rules = ruled(&view.state().await, &service, &tool, mode)?;
+            let signed = view.user().set_rules(&service, &rules).await;
+            signed.map(|_| None).map_err(|e| said(&e))
+        }
+        Tell::Walk(call) => {
+            let trace = view.user().trace(&named(call.clone())).await;
+            let trace = trace.map_err(|e| said(&e))?;
+            Ok(Some(Shown::Walked(call, walk(&trace))))
         }
     }
+}
+
+/// The rules for `service` as they stand in `state`, with `tool` set to
+/// `mode`. Every tool the service offers is written with what is shown
+/// for it, and a rule signed for a tool it no longer offers is kept, so
+/// signing one change changes nothing else.
+pub fn ruled(state: &Value, service: &str, tool: &str, mode: String) -> Result<Rules, String> {
+    let services = state["services"].as_array().into_iter().flatten();
+    let seen = services.into_iter().find(|seen| seen["name"] == service);
+    let seen = seen.ok_or_else(|| format!("no service is called {service:?}"))?;
+    let rule_of = |tool: &Value| {
+        Some(ToolRule {
+            name: tool["name"].as_str()?.to_owned(),
+            mode: tool["mode"].as_str()?.to_owned(),
+        })
+    };
+    let tools = seen["tools"].as_array().into_iter().flatten();
+    let mut tools: Vec<ToolRule> = tools.filter_map(rule_of).collect();
+    let Some(rule) = tools.iter_mut().find(|rule| rule.name == tool) else {
+        return Err(format!("{service} offers no tool called {tool:?}"));
+    };
+    rule.mode = mode;
+    // a tool that is blocked stays blocked if the service offers it again
+    let signed = seen["rules"]["tools"].as_array().into_iter().flatten();
+    let unlisted: Vec<ToolRule> = signed.filter_map(rule_of).collect();
+    let listed = |rule: &ToolRule| tools.iter().any(|tool| tool.name == rule.name);
+    let unlisted: Vec<ToolRule> = unlisted.into_iter().filter(|rule| !listed(rule)).collect();
+    tools.extend(unlisted);
+    // a tool the service offers later is asked about until the user
+    // says otherwise
+    let otherwise = seen["rules"]["otherwise"].as_str().unwrap_or(MODE_ASK);
+    Ok(Rules {
+        service: seen["did"].as_str().unwrap_or_default().to_owned(),
+        tools,
+        otherwise: otherwise.to_owned(),
+        created_at: clock::now(),
+    })
+}
+
+/// A checked trace as the window shows it: each record from the words
+/// to the call, and the peer that signed it.
+fn walk(trace: &Trace) -> Walk {
+    let step = |what, by: &String, says: String| Step {
+        what,
+        by: by.clone(),
+        says,
+    };
+    // the trace is the checked chain behind this call; of the rounds
+    // before it, it holds how many there were
+    let offered = format!(
+        "{} tools offered, in round {} of asking",
+        trace.request.tools.len(),
+        trace.rounds
+    );
+    let proposed = trace.proposal.text.clone().unwrap_or_default();
+    let proposed = format!("{} {proposed}", trace.proposal.model);
+    let call = format!("{} {}", trace.call.name, trace.call.arguments);
+    let steps = vec![
+        step("You asked", &trace.user, trace.ask.text.clone()),
+        step("The concierge asked the model", &trace.asker, offered),
+        step(
+            "The model proposed",
+            &trace.model,
+            proposed.trim().to_owned(),
+        ),
+        step(
+            "The service offers the tool",
+            &trace.service,
+            trace.tool.name.clone(),
+        ),
+        step("The concierge wrote the call", &trace.concierge, call),
+    ];
+    Walk { steps }
 }

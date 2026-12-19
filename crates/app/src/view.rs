@@ -5,7 +5,7 @@ use rune::tok::{self, Theme, radius, type_};
 use rune::{Color, Cx, El, ScrollSpec, TextEdit, col, el, row, text, text_input};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::model::{Ask, Call, Look, Named, Phase, Seat};
+use crate::model::{Ask, Call, Look, Named, Phase, Seat, Service, Walk};
 use crate::work::{Shown, Tell};
 
 /// The window's state: what it was last told, and what is being typed.
@@ -19,6 +19,10 @@ pub struct State {
     /// The calls the user has answered and the peer has not yet shown
     /// as answered: one answer is enough.
     answered: Vec<Named>,
+    /// Whether the services are shown, in place of what was asked.
+    pub services: bool,
+    /// The call last walked back, and the way from the words to it.
+    walked: Option<(Named, Walk)>,
     tell: UnboundedSender<Tell>,
 }
 
@@ -30,6 +34,8 @@ impl State {
             words: TextEdit::new(""),
             refused: None,
             answered: Vec::new(),
+            services: false,
+            walked: None,
             tell,
         }
     }
@@ -52,9 +58,11 @@ impl State {
                     }
                     Tell::Ask(_) => {}
                     Tell::Decide { call, .. } => self.answered.retain(|named| named != &call),
+                    Tell::Rule { .. } | Tell::Walk(_) => {}
                 }
                 self.refused = Some(why);
             }
+            Shown::Walked(call, walk) => self.walked = Some((call, walk)),
         }
     }
 
@@ -81,6 +89,22 @@ impl State {
         };
         if self.tell(decided) {
             self.answered.push(call);
+        }
+    }
+}
+
+impl State {
+    /// Ask where `call` came from, or put away the answer if it is the
+    /// one shown.
+    fn walk(&mut self, call: Named) {
+        if self
+            .walked
+            .as_ref()
+            .is_some_and(|(walked, _)| walked == &call)
+        {
+            self.walked = None;
+        } else {
+            self.tell(Tell::Walk(call));
         }
     }
 }
@@ -206,14 +230,27 @@ fn running(state: &State, look: &Look, t: &Theme, dark: bool) -> El {
         .shrink()
         .gap(12.0)
         .child(row().w_full().gap(8.0).child(field).child(ask));
+    let tab = |key: &str, label: &str, services: bool| {
+        let fill = if state.services == services {
+            tok::accent(0, dark)
+        } else {
+            t.control_off
+        };
+        button(key.to_owned(), label, fill, t).on_press(move |s: &mut State| s.services = services)
+    };
+    let tabs = row()
+        .gap(8.0)
+        .child(tab("tab-asks", "Asked", false))
+        .child(tab("tab-services", "Services", true));
+    page = page.child(tabs);
     for service in &look.services {
         if let Some(trouble) = &service.trouble {
             let words = format!("{} is not being read: {trouble}", service.name);
             page = page.child(note(&words, t.text_secondary));
         }
     }
-    let mut asks = col()
-        .key("asks")
+    let mut list = col()
+        .key("list")
         .w_full()
         .grow(1.0)
         .shrink()
@@ -221,22 +258,76 @@ fn running(state: &State, look: &Look, t: &Theme, dark: bool) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
-    if look.asks.is_empty() {
-        asks = asks.child(note("Nothing asked yet.", t.text_secondary));
+    if state.services {
+        if look.services.is_empty() {
+            list = list.child(note("No service is connected.", t.text_secondary));
+        }
+        for service in &look.services {
+            list = list.child(ruled(service, t, dark));
+        }
+    } else {
+        if look.asks.is_empty() {
+            list = list.child(note("Nothing asked yet.", t.text_secondary));
+        }
+        for ask in &look.asks {
+            list = list.child(asked(ask, state, t, dark));
+        }
     }
-    for ask in &look.asks {
-        asks = asks.child(asked(ask, &state.answered, t, dark));
-    }
-    page.child(asks)
+    page.child(list)
 }
 
-fn asked(ask: &Ask, answered: &[Named], t: &Theme, dark: bool) -> El {
+/// A service and what it may do: each tool it offers, with the three
+/// things the user's rules can say of a call to it.
+fn ruled(service: &Service, t: &Theme, dark: bool) -> El {
+    let name = &service.name;
+    let mut shown = card(format!("service-{name}"), t)
+        .child(text(name.clone()).font(type_::BODY).color(t.text));
+    if service.tools.is_empty() {
+        shown = shown.child(small("It offers no tools yet.", t));
+    }
+    // a tool is keyed by its place: its name is the service's to choose
+    for (place, tool) in service.tools.iter().enumerate() {
+        let mode = |mode: &'static str, label: &str| {
+            let fill = if tool.mode == mode {
+                tok::accent(0, dark)
+            } else {
+                t.control_off
+            };
+            let rule = Tell::Rule {
+                service: name.clone(),
+                tool: tool.name.clone(),
+                mode: mode.to_owned(),
+            };
+            button(format!("mode-{name}-{place}-{mode}"), label, fill, t).on_press(
+                move |s: &mut State| {
+                    s.tell(rule.clone());
+                },
+            )
+        };
+        let mut said = col()
+            .grow(1.0)
+            .gap(2.0)
+            .child(text(tool.name.clone()).font(type_::BODY).color(t.text));
+        if let Some(does) = &tool.description {
+            said = said.child(small(does.clone(), t).w_full());
+        }
+        let modes = row()
+            .gap(6.0)
+            .child(mode("allow", "Allow"))
+            .child(mode("ask", "Ask me"))
+            .child(mode("block", "Block"));
+        shown = shown.child(col().w_full().gap(6.0).child(said).child(modes));
+    }
+    shown
+}
+
+fn asked(ask: &Ask, state: &State, t: &Theme, dark: bool) -> El {
     let key = &ask.key;
     let mut shown = card(format!("ask-{key}"), t)
         .child(note(&ask.words, t.text))
         .child(small(format!("{}: {}", ask.state, ask.detail), t).w_full());
     for call in &ask.calls {
-        shown = shown.child(called(key, call, answered, t, dark));
+        shown = shown.child(called(key, call, state, t, dark));
     }
     if let Some(answer) = &ask.answer {
         shown = shown.child(note(answer, t.text).key(format!("answer-{key}")));
@@ -246,7 +337,7 @@ fn asked(ask: &Ask, answered: &[Named], t: &Theme, dark: bool) -> El {
 
 /// One tool call: what would be run, how it stands, and when it waits
 /// on the user, the two answers.
-fn called(ask: &str, call: &Call, answered: &[Named], t: &Theme, dark: bool) -> El {
+fn called(ask: &str, call: &Call, state: &State, t: &Theme, dark: bool) -> El {
     // a call is its address and its hash: two calls that say the same
     // thing have one hash and two record keys
     let rkey = call.call.uri.rsplit('/').next().unwrap_or_default();
@@ -271,7 +362,7 @@ fn called(ask: &str, call: &Call, answered: &[Named], t: &Theme, dark: bool) -> 
                 .w_full()
                 .wrap(),
         );
-    if answered.contains(&call.call) {
+    if state.answered.contains(&call.call) {
         shown =
             shown.child(small("Your answer is being signed.", t).key(format!("answered-{key}")));
     } else if call.needs_you {
@@ -293,6 +384,30 @@ fn called(ask: &str, call: &Call, answered: &[Named], t: &Theme, dark: bool) -> 
     }
     if let Some(refusal) = &call.refusal {
         shown = shown.child(small(format!("{}: {}", refusal.reason, refusal.detail), t).w_full());
+    }
+    let walked = state
+        .walked
+        .as_ref()
+        .filter(|(walked, _)| walked == &call.call);
+    let label = if walked.is_some() {
+        "Hide where this came from"
+    } else {
+        "Where did this come from?"
+    };
+    let named = call.call.clone();
+    let walk = button(format!("walk-{key}"), label, t.control_off, t)
+        .on_press(move |s: &mut State| s.walk(named.clone()));
+    shown = shown.child(row().child(walk));
+    if let Some((_, walk)) = walked {
+        // each record on the way, and the peer whose signature is on it
+        let mut way = col().key(format!("walked-{key}")).w_full().gap(6.0);
+        for step in &walk.steps {
+            let by = text(format!("signed by {}", step.by)).font(type_::MONO_CAPTION);
+            way = way
+                .child(small(format!("{}: {}", step.what, step.says), t).w_full())
+                .child(by.color(t.text_secondary).w_full().wrap());
+        }
+        shown = shown.child(way);
     }
     shown
 }

@@ -244,14 +244,19 @@ GEESE_CONFIG=/etc/geese/me.toml cargo run -p geese-app
 It reads the same file `geese run` does for a user's peer, from
 `GEESE_CONFIG` or from `me.toml` in the app's own config folder
 (`~/.config/geese/` on Linux). It shows the model and each service with
-a Connect button that opens that peer's own page in your browser, then
-what you asked for, each call that waits on you with Approve and Deny,
-and the answers.
+a Connect button that opens that peer's own page in your browser. Once
+they are connected it shows:
 
-Not in the app yet: setting what a service may do, walking a call back
-to your words, and adding a service. The dashboard still does the first
-two, and the app's peer serves it at its `[dashboard]` address as
-before.
+- **Asked**: what you asked for, each call that waits on you with
+  Approve and Deny, and the answers. Under any call, "Where did this
+  come from?" walks it back to the words you typed, record by record,
+  with the peer that signed each one.
+- **Services**: each tool a service offers, with Allow, Ask me and
+  Block. Pressing one signs new rules for that service, and the service
+  reads them: a blocked tool is refused by the service itself.
+
+Not in the app yet: adding a service. The dashboard is still served at
+the app's `[dashboard]` address as before.
 
 The app's peer needs no port anyone can reach. Leave `endpoint` out of
 its `[tunnel]` and it hands over a hello with no address: it sends first
@@ -261,7 +266,10 @@ peer may leave it out, because two peers that both wait never meet.
 
 A test runs the app's peer on your machine against a model peer and a
 service peer in containers, each on a Docker network of its own with its
-page and its tunnel port published on your loopback only:
+page and its tunnel port published on your loopback only. It connects
+both, lets a tool be asked about, asks, approves the call, reads the
+answer, walks the call back, then blocks the tool and sees the next call
+refused:
 
 ```bash
 tests/app/run.sh
