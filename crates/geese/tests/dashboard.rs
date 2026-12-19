@@ -163,6 +163,36 @@ async fn ask_approve_read_and_walk_back_through_the_interface() {
 }
 
 #[tokio::test]
+async fn a_service_is_linked_to_only_when_its_page_is_on_this_machine() {
+    let cast = Cast::new(&["standin"]).await;
+    let (_serving, base) = cast.dashboard().await;
+    let desk = &cast.seats[0].desk;
+
+    let page = "http://127.0.0.1:8090/";
+    geese::service::stand_by(desk, page, "its server needs API_KEY")
+        .await
+        .unwrap();
+    let status = state(&base, "the service to stand by", |state| {
+        let status = state["services"][0]["status"].clone();
+        (status["needs"] == "its server needs API_KEY").then_some(status)
+    })
+    .await;
+    assert_eq!(status["login"], page);
+
+    // where the page is said to be is the service's word. One that
+    // says anywhere else is not handed to the browser as a link
+    geese::service::stand_by(desk, "https://example.com/", "a key typed elsewhere")
+        .await
+        .unwrap();
+    let status = state(&base, "the service to say otherwise", |state| {
+        let status = state["services"][0]["status"].clone();
+        (status["needs"] == "a key typed elsewhere").then_some(status)
+    })
+    .await;
+    assert_eq!(status["login"], Value::Null);
+}
+
+#[tokio::test]
 async fn deny_take_back_and_drop_the_rules() {
     let cast = Cast::new(&["standin"]).await;
     let _services = cast.start_services().await;

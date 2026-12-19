@@ -10,7 +10,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use geese::login::{LoginError, Secrets, Serving, is_secret_name, serve};
+use geese::login::{LoginError, Secrets, Serving, is_page, is_secret_name, serve};
 
 fn names(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
@@ -19,7 +19,7 @@ fn names(names: &[&str]) -> Vec<String> {
 #[test]
 fn a_secret_is_kept_for_its_owner_alone_and_only_under_a_name_asked_for() {
     let folder = tempfile::tempdir().unwrap();
-    let secrets = Secrets::open(folder.path(), &names(&["API_KEY", "ORG"]));
+    let secrets = Secrets::open(folder.path(), &names(&["API_KEY", "ORG"])).unwrap();
     assert_eq!(secrets.names(), ["API_KEY", "ORG"]);
     assert!(secrets.kept().unwrap().is_empty());
     assert_eq!(secrets.missing().unwrap(), ["API_KEY", "ORG"]);
@@ -82,6 +82,12 @@ fn a_secret_is_kept_for_its_owner_alone_and_only_under_a_name_asked_for() {
         secrets.forget("ORG"),
         Err(LoginError::Disk { .. })
     ));
+    // and a write that fails leaves no key in a file beside its place
+    assert!(matches!(
+        secrets.set("ORG", "typed again"),
+        Err(LoginError::Disk { .. })
+    ));
+    assert!(!folder.path().join("secrets/ORG.new").exists());
     std::fs::create_dir(folder.path().join("secrets/API_KEY.new")).unwrap();
     assert!(matches!(
         secrets.set("API_KEY", "x"),
@@ -98,6 +104,42 @@ fn a_secret_is_named_as_an_environment_variable_is() {
         assert!(!is_secret_name(name), "{name}");
     }
     assert!(!is_secret_name(&"A".repeat(129)));
+
+    // and nothing else is ever a secret's file: the name is refused
+    // where the secrets are opened, whoever opens them
+    let folder = tempfile::tempdir().unwrap();
+    for name in ["../API_KEY", "a/b", "", "API_KEY.new"] {
+        let refused = Secrets::open(folder.path(), &names(&["ORG", name])).unwrap_err();
+        assert!(matches!(refused, LoginError::Name(_)), "{refused}");
+        assert!(refused.to_string().contains("cannot name a secret"));
+    }
+}
+
+#[test]
+fn only_a_page_on_this_machine_is_a_service_peers_page() {
+    for link in [
+        "http://127.0.0.1:8090/",
+        "http://127.0.0.2:8090/",
+        "http://[::1]:8090/",
+    ] {
+        assert!(is_page(link), "{link}");
+    }
+    for link in [
+        "https://127.0.0.1:8090/",
+        "http://127.0.0.1:8090",
+        "http://127.0.0.1:8090/keep",
+        "http://127.0.0.1:0/",
+        "http://127.0.0.1/",
+        "http://localhost:8090/",
+        "http://192.0.2.1:8090/",
+        "http://example.com/",
+        "http://127.0.0.1:8090@example.com/",
+        "http://example.com#127.0.0.1:8090/",
+        "javascript:alert(1)",
+        "",
+    ] {
+        assert!(!is_page(link), "{link}");
+    }
 }
 
 struct Page {
@@ -110,7 +152,7 @@ struct Page {
 impl Page {
     async fn new() -> Page {
         let folder = tempfile::tempdir().unwrap();
-        let secrets = Secrets::open(folder.path(), &names(&["API_KEY", "ORG"]));
+        let secrets = Secrets::open(folder.path(), &names(&["API_KEY", "ORG"])).unwrap();
         let at = "127.0.0.1:0".parse().unwrap();
         let serving = serve("weather <b>", secrets.clone(), at).await.unwrap();
         // a redirect is followed by the browser, and looked at here
@@ -262,6 +304,25 @@ async fn only_this_page_on_this_machine_may_type() {
         .header("content-type", "application/x-www-form-urlencoded")
         .body(form);
     assert_eq!(named.send().await.unwrap().status().as_u16(), 303);
+
+    // the page answers to the address it gives out, whichever of this
+    // machine's own it was told to listen on
+    let aside = serve(
+        "weather",
+        page.secrets.clone(),
+        "127.0.0.2:0".parse().unwrap(),
+    );
+    let aside = aside.await.unwrap();
+    assert!(is_page(&aside.page()));
+    let shown = page.client.get(aside.page()).send().await.unwrap();
+    assert_eq!(shown.status().as_u16(), 200);
+    let typed = page
+        .client
+        .post(format!("{}keep", aside.page()))
+        .header("origin", aside.page().trim_end_matches('/'))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body("name=ORG&value=y");
+    assert_eq!(typed.send().await.unwrap().status().as_u16(), 303);
 
     // a name of someone else's pointed at this machine
     let other = page

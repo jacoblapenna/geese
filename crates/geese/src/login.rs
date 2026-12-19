@@ -14,8 +14,11 @@
 //! - What is typed is written to a file in the service peer's state
 //!   folder, for its owner alone, and handed to the MCP server in its
 //!   environment. That is the one wire it crosses.
-//! - It is in no record, so no other peer and no archive ever holds it.
-//!   The page itself never shows it again: only whether one is kept.
+//! - Geese writes it in no record, so no other peer and no archive is
+//!   given it by Geese. The page itself never shows it again: only
+//!   whether one is kept. What the MCP server does with it is the
+//!   server's: one that sends its key back as a tool's result has put
+//!   it in that result, which is a record like any other.
 //!
 //! The page is plain HTML with no script. Like the dashboard, it
 //! refuses a request that names another host or comes from another
@@ -26,7 +29,7 @@ use std::io::Write as _;
 use std::net::SocketAddr;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::extract::{DefaultBodyLimit, Form, Request, State};
 use axum::http::{Method, StatusCode, header};
@@ -77,6 +80,12 @@ pub enum LoginError {
         /// What the file system said.
         source: std::io::Error,
     },
+    /// The name cannot name an environment variable, so it cannot name
+    /// a secret's file either.
+    #[error(
+        "{0:?} cannot name a secret: letters, digits and underscores, not starting with a digit"
+    )]
+    Name(String),
     /// The name is not one this service peer's config asks for.
     #[error("{0:?} is not something this service asks for")]
     NotAsked(String),
@@ -104,19 +113,48 @@ pub struct Secrets {
     folder: PathBuf,
     names: Arc<Vec<String>>,
     changed: watch::Sender<u64>,
+    // held while a secret is kept or forgotten, so one never undoes
+    // the other half way
+    writing: Arc<Mutex<()>>,
+}
+
+/// A secret's file being written beside its place. Removed when
+/// dropped, so a write that fails, or is cut short, leaves no key in a
+/// file nothing reads.
+struct Beside(PathBuf);
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        // gone already once it is moved into place
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 impl Secrets {
     /// The secrets named `names`, kept under the state folder `state`.
-    /// The names are the config's, held to
-    /// [`is_secret_name`] there.
-    #[must_use]
-    pub fn open(state: &Path, names: &[String]) -> Secrets {
-        Secrets {
+    ///
+    /// # Errors
+    ///
+    /// When a name is not one [`is_secret_name`] takes: each becomes a
+    /// file's name in the secrets folder, so none may be a path.
+    pub fn open(state: &Path, names: &[String]) -> Result<Secrets, LoginError> {
+        if let Some(wrong) = names.iter().find(|name| !is_secret_name(name)) {
+            return Err(LoginError::Name(wrong.chars().take(128).collect()));
+        }
+        Ok(Secrets {
             folder: state.join(SECRETS),
             names: Arc::new(names.to_vec()),
             changed: watch::Sender::new(0),
-        }
+            writing: Arc::new(Mutex::new(())),
+        })
+    }
+
+    fn writing(&self) -> std::sync::MutexGuard<'_, ()> {
+        // nothing is held in the lock, so one a panic poisoned is as
+        // good as new
+        self.writing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The names this service asks for, in the config's order.
@@ -194,13 +232,14 @@ impl Secrets {
             ));
         }
         let disk = self.disk(name);
+        let _writing = self.writing();
         identity::create_private(&self.folder).map_err(&disk)?;
         // beside its place and then moved in, and made new at 0600: the
         // secret is never in a file another user could read, and a
         // write cut short never leaves half a key
         let path = self.folder.join(name);
-        let beside = self.folder.join(format!("{name}.new"));
-        match std::fs::remove_file(&beside) {
+        let beside = Beside(self.folder.join(format!("{name}.new")));
+        match std::fs::remove_file(&beside.0) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 return Err(disk(error));
             }
@@ -210,11 +249,11 @@ impl Secrets {
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(&beside)
+            .open(&beside.0)
             .map_err(&disk)?;
         file.write_all(value.as_bytes()).map_err(&disk)?;
         file.sync_all().map_err(&disk)?;
-        std::fs::rename(&beside, &path).map_err(&disk)?;
+        std::fs::rename(&beside.0, &path).map_err(&disk)?;
         self.changed.send_modify(|count| *count += 1);
         Ok(())
     }
@@ -227,6 +266,9 @@ impl Secrets {
     /// be removed.
     pub fn forget(&self, name: &str) -> Result<bool, LoginError> {
         self.asked(name)?;
+        let _writing = self.writing();
+        // and what a write that was killed half way left beside it
+        let _ = std::fs::remove_file(self.folder.join(format!("{name}.new")));
         match std::fs::remove_file(self.folder.join(name)) {
             Ok(()) => {
                 self.changed.send_modify(|count| *count += 1);
@@ -243,6 +285,22 @@ impl Secrets {
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
     }
+}
+
+/// Whether `link` is the address of a service peer's own page as
+/// [`Serving::page`] gives it: plain HTTP, a loopback address and a
+/// port, and nothing more.
+///
+/// A service peer says where its page is in a record, and the dashboard
+/// shows that as a link to a page a secret is typed on. One that names
+/// anywhere else is not shown.
+#[must_use]
+pub fn is_page(link: &str) -> bool {
+    let at = link
+        .strip_prefix("http://")
+        .and_then(|at| at.strip_suffix('/'));
+    let at = at.and_then(|at| at.parse::<SocketAddr>().ok());
+    at.is_some_and(|at| at.ip().is_loopback() && at.port() != 0)
 }
 
 /// A login page being served. Dropping it stops the listener.
@@ -276,7 +334,7 @@ impl Drop for Serving {
 struct Page {
     service: Arc<str>,
     secrets: Secrets,
-    hosts: Arc<[String; 3]>,
+    hosts: Arc<[String]>,
 }
 
 /// Serve the page for the service peer named `service` on `at`.
@@ -295,7 +353,11 @@ pub async fn serve(service: &str, secrets: Secrets, at: SocketAddr) -> Result<Se
     let page = Page {
         service: service.into(),
         secrets,
-        hosts: Arc::new([
+        // the address listened on first: every address from 127.0.0.1
+        // to 127.255.255.254 is this machine, and the page has to
+        // answer to the one it gives out as its own
+        hosts: Arc::from([
+            at.to_string(),
             format!("127.0.0.1:{port}"),
             format!("localhost:{port}"),
             format!("[::1]:{port}"),
@@ -439,8 +501,9 @@ async fn show(State(page): State<Page>) -> Response {
          <h1>{service}</h1>\
          <p>This page is served by the service peer <strong>{service}</strong> itself, to this \
          machine only. What you type here is kept in that peer's own folder and handed to its \
-         MCP server, and goes nowhere else: it is in no record, and no other peer, the \
-         dashboard and the model included, ever holds it.</p>\
+         MCP server. Geese sends it nowhere else and writes it in no record: no other peer, \
+         the dashboard and the model included, is given it. What the server does with it is \
+         the server's own doing.</p>\
          <p class=\"note\">This page exists because the service is an MCP server and not a \
          peer. A service that was itself a peer would need no key typed anywhere.</p>\
          {rows}</main></body></html>"

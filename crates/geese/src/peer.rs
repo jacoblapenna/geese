@@ -213,6 +213,7 @@ struct LoggedIn {
     secrets: Secrets,
     page: String,
     state: PathBuf,
+    say: Say,
 }
 
 impl LoggedIn {
@@ -223,6 +224,9 @@ impl LoggedIn {
             changes.borrow_and_update();
             let missing = self.secrets.missing()?;
             let needs = if missing.is_empty() {
+                // the server that ran before is gone: so are the tools
+                // it offered, before the next one is waited for
+                service::stand_by(&self.desk, &self.page, "its server is starting").await?;
                 let mut program = self.program.clone();
                 program.environment.extend(self.secrets.kept()?);
                 match Stdio::start(&program).await {
@@ -243,7 +247,15 @@ impl LoggedIn {
                     // is a thing to tell the user, never a reason to
                     // stop: the fix is typed on the same page
                     Err(refused) => {
-                        format!("its server did not start with what is kept: {refused}")
+                        // why is said here and not in the status: the
+                        // server's own words may hold what it was given,
+                        // and a status is a record other peers read
+                        (self.say)(&format!(
+                            "the MCP server did not start with what is kept: {refused}"
+                        ));
+                        "its server did not start with what is kept. Why is in this service \
+                         peer's own log"
+                            .to_owned()
                     }
                 }
             } else {
@@ -491,7 +503,7 @@ impl Peer {
                         tokio::spawn(async move { PeerError::from(service.run().await) })
                     }
                     Some(login) => {
-                        let secrets = Secrets::open(&state, &login.secrets);
+                        let secrets = Secrets::open(&state, &login.secrets)?;
                         let serving = login::serve(me, secrets.clone(), login.listen).await?;
                         say(&format!("this service's own page is at {}", serving.page()));
                         let work = LoggedIn {
@@ -500,6 +512,7 @@ impl Peer {
                             secrets,
                             page: serving.page(),
                             state,
+                            say: say.clone(),
                         };
                         login_page = Some(serving);
                         tokio::spawn(async move {

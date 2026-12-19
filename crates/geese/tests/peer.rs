@@ -556,7 +556,7 @@ async fn a_server_that_will_not_start_with_what_was_typed_is_said_and_waited_on(
     let tool = stand(&servers, service_with(at, "keyed", &command, login)).await;
     let (me, desk, thinker, tool) =
         tokio::join!(me.start(), desk.start(), thinker.start(), tool.start());
-    let (me, (mut tool, _)) = (me.unwrap().0, tool.unwrap());
+    let (me, (mut tool, told)) = (me.unwrap().0, tool.unwrap());
     let _others = (desk.unwrap(), thinker.unwrap());
     let base = format!("http://{}", me.dashboard().unwrap());
     let page = format!("http://{}", tool.login().unwrap());
@@ -576,7 +576,12 @@ async fn a_server_that_will_not_start_with_what_was_typed_is_said_and_waited_on(
         },
     )
     .await;
-    assert!(needs.contains("this server was given no key"), "{needs}");
+    // why is the server's own words, which may hold what it was given:
+    // they are said on this peer and written in no record
+    assert!(needs.contains("own log"), "{needs}");
+    assert!(!needs.contains("this server was given no key"), "{needs}");
+    let told = told.lock().unwrap().join("\n");
+    assert!(told.contains("this server was given no key"), "{told}");
     // the peer is still there, waiting for what is typed next
     let stopped = tokio::time::timeout(Duration::from_millis(100), tool.stopped());
     assert!(stopped.await.is_err());

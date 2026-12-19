@@ -90,9 +90,9 @@
         href={service.status.login}
         target="_blank"
         rel="noreferrer"
-        title="This page is served by the service peer itself, on this machine only. What you type there stays in its container: this dashboard never sees it. It exists because the service is an MCP server and not a peer."
+        title="This page is served by the service peer itself, on the loopback address of the machine or container it runs in, and opens only in a browser there. What you type there stays with that peer: this dashboard never sees it. It exists because the service is an MCP server and not a peer."
       >
-        {service.status.needs ? 'Open this service’s own page to give it' : 'This service’s own page: its key or token'}
+        {service.status.needs ? 'Open this service’s own page to give it' : 'This service’s own page: what its server was given'}
       </a>
     </p>
   {/if}

@@ -211,8 +211,14 @@ fn a_service_peer_names_its_server() {
         assert!(said.contains(why), "{said}");
     }
     // and only a service peer has one
-    let said = refused("name = \"time\"\nrole = \"model\"", &login);
-    assert!(said.contains("table"), "{said}");
+    // a model's config, whole, with nothing wrong but the page
+    let model = format!(
+        "{peers}\n[model]\nkind = \"rote\"\n[login]\nlisten = \"127.0.0.1:8090\"\n\
+         secrets = [\"API_KEY\"]\n"
+    );
+    let said = refused("name = \"time\"\nrole = \"model\"", &model);
+    assert!(said.contains("has a [login] table"), "{said}");
+    assert!(said.contains("role = \"service\" reads"), "{said}");
 
     assert!(refused(top, peers).contains("no [server] table"));
     for nothing in ["command = []", "command = [\"\"]"] {

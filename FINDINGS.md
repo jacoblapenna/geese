@@ -391,11 +391,15 @@ credential, which holds that one service's and no other.
   address, and the dashboard links to it. What the server needs is
   typed there. It is written to a file in that peer's state folder,
   for its owner alone, and handed to the MCP server in its environment.
-  It is in no record: a test types a key, runs a call through the
+  Geese writes it in no record: a test types a key, runs a call through the
   server that was given it, and then reads every other file of the
   install (every repo, the user's archive, the cards, the pins) and
-  finds the key in none. The page never shows it again, only that one
-  is kept. Until every credential is typed the service peer stands by:
+  finds the key in none. That is a promise about Geese and not about
+  the server: a tool's result is kept whole, so a server that sends its
+  key back in one has put it in a record. When a server will not start,
+  its own words about why stay in the service peer's log and are not
+  copied into its status, since they may hold what it was given. The
+  page never shows the key again, only that one is kept. Until every credential is typed the service peer stands by:
   it offers no tools and its status says what it waits for and where
   to give it. A key replaced or forgotten stops the server, and one
   the server will not start with is said in the same place.
@@ -409,8 +413,12 @@ credential, which holds that one service's and no other.
 - **Cost.** One more small web server per service that needs a
   credential, each a way in to that peer's secret if it is exposed. It
   takes a form only from itself and only under its own address, has no
-  script, and listens on loopback or not at all. A browser on another
-  machine needs a forwarded port. Changing a credential restarts the
+  script, and listens on loopback or not at all. The link the dashboard
+  shows is that loopback address, and the dashboard shows it only when
+  it is one. So it opens in a browser on the machine, or in the
+  container, the service peer runs in, and from anywhere else it needs
+  a forwarded port. With every peer in a container of its own that is
+  a step the one command that starts an install has yet to take away. Changing a credential restarts the
   server, and a call that was with it at that moment is answered as a
   call that may have run (workaround 16). While a service stands by,
   an ask that needed it waits.
