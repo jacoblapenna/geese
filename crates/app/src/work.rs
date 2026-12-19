@@ -221,23 +221,30 @@ async fn act(view: &Dashboard, tell: Tell) -> Result<Option<Shown>, String> {
 
 /// The rules for `service` as they stand in `state`, with `tool` set to
 /// `mode`. Every tool the service offers is written with what is shown
-/// for it, so signing one change changes nothing else.
+/// for it, and a rule signed for a tool it no longer offers is kept, so
+/// signing one change changes nothing else.
 pub fn ruled(state: &Value, service: &str, tool: &str, mode: String) -> Result<Rules, String> {
     let services = state["services"].as_array().into_iter().flatten();
     let seen = services.into_iter().find(|seen| seen["name"] == service);
     let seen = seen.ok_or_else(|| format!("no service is called {service:?}"))?;
-    let rule = |tool: &Value| {
+    let rule_of = |tool: &Value| {
         Some(ToolRule {
             name: tool["name"].as_str()?.to_owned(),
             mode: tool["mode"].as_str()?.to_owned(),
         })
     };
     let tools = seen["tools"].as_array().into_iter().flatten();
-    let mut tools: Vec<ToolRule> = tools.filter_map(rule).collect();
+    let mut tools: Vec<ToolRule> = tools.filter_map(rule_of).collect();
     let Some(rule) = tools.iter_mut().find(|rule| rule.name == tool) else {
         return Err(format!("{service} offers no tool called {tool:?}"));
     };
     rule.mode = mode;
+    // a tool that is blocked stays blocked if the service offers it again
+    let signed = seen["rules"]["tools"].as_array().into_iter().flatten();
+    let unlisted: Vec<ToolRule> = signed.filter_map(rule_of).collect();
+    let listed = |rule: &ToolRule| tools.iter().any(|tool| tool.name == rule.name);
+    let unlisted: Vec<ToolRule> = unlisted.into_iter().filter(|rule| !listed(rule)).collect();
+    tools.extend(unlisted);
     // a tool the service offers later is asked about until the user
     // says otherwise
     let otherwise = seen["rules"]["otherwise"].as_str().unwrap_or(MODE_ASK);
@@ -257,7 +264,13 @@ fn walk(trace: &Trace) -> Walk {
         by: by.clone(),
         says,
     };
-    let offered = format!("{} tools offered", trace.request.tools.len());
+    // the trace is the checked chain behind this call; of the rounds
+    // before it, it holds how many there were
+    let offered = format!(
+        "{} tools offered, in round {} of asking",
+        trace.request.tools.len(),
+        trace.rounds
+    );
     let proposed = trace.proposal.text.clone().unwrap_or_default();
     let proposed = format!("{} {proposed}", trace.proposal.model);
     let call = format!("{} {}", trace.call.name, trace.call.arguments);

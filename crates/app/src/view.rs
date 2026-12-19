@@ -259,6 +259,9 @@ fn running(state: &State, look: &Look, t: &Theme, dark: bool) -> El {
             stick_bottom: false,
         });
     if state.services {
+        if look.services.is_empty() {
+            list = list.child(note("No service is connected.", t.text_secondary));
+        }
         for service in &look.services {
             list = list.child(ruled(service, t, dark));
         }

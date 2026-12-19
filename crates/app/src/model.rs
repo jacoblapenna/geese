@@ -120,10 +120,17 @@ pub struct Service {
 pub struct Tool {
     /// The service's name for it.
     pub name: String,
-    /// What the service says it does.
+    /// What the service says it does, if it says so in words. This is
+    /// the service's to write, so anything else there is read as nothing
+    /// said: a service cannot stop the window with it.
+    #[serde(default, deserialize_with = "words")]
     pub description: Option<String>,
     /// What the rules say of a call to it: `allow`, `ask` or `block`.
     pub mode: String,
+}
+
+fn words<'de, D: serde::Deserializer<'de>>(said: D) -> Result<Option<String>, D::Error> {
+    Ok(Value::deserialize(said)?.as_str().map(str::to_owned))
 }
 
 /// A call walked back to the words it came from.
@@ -174,7 +181,9 @@ pub fn sample_walk() -> (Named, Walk) {
     };
     let steps = vec![
         step("You asked", "User", "What time is it in Auckland?"),
+        step("The concierge asked the model", "User", "2 tools offered"),
         step("The model proposed", "Model", "current_time"),
+        step("The service offers the tool", "Clock", "current_time"),
         step("The concierge wrote the call", "User", "current_time {}"),
     ];
     (call, Walk { steps })

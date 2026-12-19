@@ -182,21 +182,40 @@ fn one_tool_is_ruled_and_every_other_is_signed_as_it_stood() {
     let state = serde_json::json!({ "services": [{
         "name": "clock",
         "did": "did:key:zClock",
-        "rules": { "otherwise": "block" },
+        "rules": { "otherwise": "block", "tools": [
+            { "name": "set", "mode": "block" },
+            { "name": "gone", "mode": "block" },
+        ] },
         "tools": [{ "name": "now", "mode": "ask" }, { "name": "set", "mode": "block" }],
     }] });
     let rules = work::ruled(&state, "clock", "set", "allow".to_owned()).unwrap();
     let modes: Vec<_> = rules.tools.iter().map(|rule| rule.mode.as_str()).collect();
     assert_eq!(
         (rules.service.as_str(), modes),
-        ("did:key:zClock", vec!["ask", "allow"])
+        ("did:key:zClock", vec!["ask", "allow", "block"])
     );
+    // a tool the service no longer offers keeps the rule signed for it
+    assert_eq!(rules.tools[2].name, "gone");
     assert_eq!(rules.otherwise, "block");
     // a service with no rules yet asks about a tool it offers later
     let mut unruled = state.clone();
     unruled["services"][0]["rules"] = serde_json::Value::Null;
     let rules = work::ruled(&unruled, "clock", "now", "block".to_owned()).unwrap();
     assert_eq!(rules.otherwise, "ask");
+    // what a service says of a tool is its own to write, and is never
+    // what stops the window
+    let odd = serde_json::json!({ "asks": [], "services": [{
+        "name": "clock",
+        "trouble": null,
+        "tools": [{ "name": "now", "description": { "en": "The time." }, "mode": "ask" }],
+    }] });
+    assert_eq!(
+        Look::read(&odd).unwrap().services[0].tools[0].description,
+        None
+    );
+    let (mut none, _told) = window(Phase::Running(Look::default()));
+    press(&mut none, "tab-services");
+    assert!(none.find("list").is_some());
     for (service, tool) in [("clock", "wind"), ("radio", "now")] {
         assert!(work::ruled(&state, service, tool, "ask".to_owned()).is_err());
     }
