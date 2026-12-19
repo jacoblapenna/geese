@@ -1,0 +1,20 @@
+# One peer of what tests/app/run.sh boots. The addresses are this
+# machine's loopback, where Docker publishes the container's ports.
+name = "model"
+role = "model"
+state = "/state"
+
+[tunnel]
+interface = "wg0"
+port = 51820
+endpoint = "127.0.0.1:51821"
+serve_port = 2583
+
+# its own page, where the user's peer is connected: on this container's
+# loopback, and by the same port on the user's machine
+[page]
+listen = "127.0.0.1:18101"
+
+# the stand-in that proposes the tool the user names: no model to download
+[model]
+kind = "rote"

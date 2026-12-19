@@ -53,7 +53,10 @@ fn the_users_peer_is_read_whole() {
     assert_eq!(config.state.to_str(), Some("/state"));
     assert_eq!(config.tunnel.interface, "wg0");
     assert_eq!(config.tunnel.port, 51820);
-    assert_eq!(config.tunnel.endpoint, "peer.example.com:51820");
+    assert_eq!(
+        config.tunnel.endpoint.as_deref(),
+        Some("peer.example.com:51820")
+    );
     assert_eq!(config.tunnel.serve_port, 2583);
     assert_eq!(config.role.name(), "user");
     assert_eq!(config.role.peers(), ["model", "time", "fetch"]);
@@ -368,6 +371,8 @@ fn names_are_plain_and_every_peer_has_its_own() {
     assert!(refused(top, &twice).contains("names \"time\" twice"));
     let itself = USER.replace("\"fetch\"", "\"me\"");
     assert!(refused(top, &itself).contains("names \"me\" twice"));
+    let taken = refused(top, &USER.replace("fetch", "user"));
+    assert!(taken.contains("names a peer \"user\""), "{taken}");
     let shared = USER.replace("model = \"model\"", "model = \"time\"");
     assert!(refused(top, &shared).contains("names \"time\" twice"));
 }
@@ -391,6 +396,16 @@ fn a_file_that_is_not_a_config_says_what_is_wrong() {
         let said = Config::parse(&head).unwrap_err().to_string();
         assert!(said.contains("it is host:port"), "{said}");
     }
+    // the user's peer may be one nothing can send to first; no other may
+    let unsent = |top| file(top, "").replace("endpoint = \"peer.example.com:51820\"\n", "");
+    let waits = Config::parse(&format!("{}{USER}", unsent(top))).unwrap();
+    assert_eq!(waits.tunnel.endpoint, None);
+    let model = "name = \"model\"\nrole = \"model\"";
+    let said = Config::parse(&unsent(model)).unwrap_err().to_string();
+    assert!(
+        said.contains("only the user's peer may leave it out"),
+        "{said}"
+    );
     for (key, port) in [
         ("port", "port = 51820"),
         ("serve_port", "serve_port = 2583"),

@@ -463,6 +463,31 @@ with an address that is not its own is not heard, and eviction ends the
 reading. Another runs the app's own peer and a model peer in one test
 process, each on its own tunnel: they are connected, an ask is made and
 an answer comes back, with nothing privileged and nothing installed.
+A third (`tests/app/run.sh`) runs the app's peer on the machine against
+a model peer and a service peer in containers on the kernel's WireGuard:
+the two kinds of tunnel are one tunnel to each other.
+
+### The user's peer needs no address, and nothing is opened to the internet
+
+**Built** (`[tunnel] endpoint` left out of the user's config, a hello
+with no endpoint, `tests/app/run.sh`).
+
+The user's peer is on a laptop or a phone, behind a router it does not
+run. An agent that is called by its services, by webhook or callback,
+needs a public address for that, and with it a certificate, a port
+opened, and something to say who may knock. A Geese peer serves its
+repos too, and still needs none of it: it hands over a hello with no
+address, sends first to each peer it is connected to, and each answers
+where that came from. The service then reads the user's repo over the
+same tunnel, inward through the router, because the tunnel is two keys
+and not two addresses. WireGuard does the roaming, and FastATP asked
+for nothing more than WireGuard.
+
+What makes it safe is the same thing that makes it work: who a caller is
+was never its address. A peer is heard by its key or not at all.
+
+Only the user's peer may give no address. Two peers that both wait never
+meet, and a peer a service runs is one that can be found.
 
 ## Workarounds
 
@@ -1093,3 +1118,25 @@ which no service running a peer of its own could ever have shared.
   of its own. A source that takes a connector (host and port in, a
   stream out) would remove the forwarder and close the gap. Todo 0183
   in FastATP's tracker.
+
+### 23. A container's port carried to a peer's own page
+
+**Built** (`tests/app/compose.yml`).
+
+- **What.** A model peer or a service peer in a container runs `socat`
+  beside the peer: one port on the container's own address is carried
+  to the page on the container's loopback, and Docker publishes that
+  port on the user's loopback only. Each such container is on a Docker
+  network of its own, so no other container is on that address.
+- **Whose limit.** Docker's. A peer serves its page on loopback because
+  what is typed there is a secret, and a published port arrives at the
+  container's own address, never its loopback. The peer's code is not
+  changed: it still refuses any address that is not loopback, and any
+  request that names another host.
+- **Cost.** One more program in the image, and the page is as private
+  as the Docker network is. A peer that runs on a machine of its own
+  has no such part.
+- **What it says.** Nothing about FastATP. The page is not a peer
+  talking to a peer: it is where a person meets a service, as a login
+  page is.
+

@@ -99,7 +99,7 @@ async fn a_desk_is_read_through_the_tunnel_until_its_reader_is_evicted() {
     let hello = Hello {
         did: host.did().to_owned(),
         wg_public_key: serving.public_key().to_owned(),
-        endpoint: at,
+        endpoint: Some(at),
         serve_port: served.at().port(),
         repo: desk.did().to_owned(),
     };

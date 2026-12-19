@@ -1,0 +1,51 @@
+# The peers the app is connected to, for tests/app/run.sh: a model peer
+# and one service peer, each run from its config file with `geese run`.
+# The user's peer is not here. It is the app's, run on this machine by
+# the test, on a tunnel in its own process.
+#
+# The two share nothing, not even a network: each talks to the user's
+# peer and to nobody else.
+name: geese-app-test
+
+x-peer: &peer
+  build: {context: ../.., target: install-test}
+  image: geese-install-test
+  # a peer configures its own WireGuard interface, and that is all the
+  # privilege it has: every other capability Docker would give is dropped
+  cap_drop: [ALL]
+  cap_add: [NET_ADMIN]
+  security_opt: ["no-new-privileges:true"]
+  # the tunnel's addresses are IPv6, which Docker turns off by default
+  sysctls: {net.ipv6.conf.all.disable_ipv6: 0}
+  init: true
+  # Here because the peer is in a container, and for no other reason. A
+  # peer serves its own page on loopback only, and a container's
+  # loopback is not this machine's: so one port on the container's own
+  # address is carried to the page, and Docker publishes that port on
+  # this machine's loopback and nowhere else. A peer run on a machine of
+  # its own needs none of this.
+  entrypoint:
+    - sh
+    - -c
+    - socat TCP-LISTEN:8080,fork,reuseaddr "TCP:$$PAGE" & exec geese run --config /config.toml
+
+services:
+  model:
+    <<: *peer
+    hostname: model
+    volumes: [./model.toml:/config.toml:ro]
+    environment: {PAGE: "127.0.0.1:18101"}
+    networks: [model]
+    # its page, and the port its tunnel is sent to
+    ports: ["127.0.0.1:18101:8080", "127.0.0.1:51821:51820/udp"]
+  standin:
+    <<: *peer
+    hostname: standin
+    volumes: [./standin.toml:/config.toml:ro]
+    environment: {PAGE: "127.0.0.1:18102"}
+    networks: [standin]
+    ports: ["127.0.0.1:18102:8080", "127.0.0.1:51822:51820/udp"]
+
+networks:
+  model: {}
+  standin: {}

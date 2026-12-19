@@ -10,8 +10,8 @@
 //! is public:
 //!
 //! - its DID and the public key of its WireGuard interface,
-//! - where to send to (`host:port`) and the port its repos are served
-//!   on inside the tunnel,
+//! - where to send to (`host:port`), if it can be sent to at all, and
+//!   the port its repos are served on inside the tunnel,
 //! - the DID of the one repo it keeps for the other side.
 //!
 //! That repo is private to the pair. No record anywhere says which
@@ -141,8 +141,11 @@ pub struct Hello {
     pub did: String,
     /// The public key of its WireGuard interface.
     pub wg_public_key: String,
-    /// Where other peers send to, as `host:port`.
-    pub endpoint: String,
+    /// Where other peers send to, as `host:port`. A peer nobody can
+    /// send to first, such as one behind a home router, gives none: it
+    /// sends first, and the tunnel answers where that came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
     /// The port its repos are served on, inside the tunnel.
     pub serve_port: u16,
     /// The DID of the repo it keeps for the peer this hello is handed
@@ -169,8 +172,8 @@ impl Hello {
             let key = short(&self.wg_public_key);
             return wrong(format!("{key:?} is not a WireGuard public key"));
         }
-        if !is_endpoint(&self.endpoint) {
-            return wrong(format!("{:?} is not host:port", short(&self.endpoint)));
+        if let Some(endpoint) = self.endpoint.as_deref().filter(|at| !is_endpoint(at)) {
+            return wrong(format!("{:?} is not host:port", short(endpoint)));
         }
         if self.serve_port == 0 {
             return wrong("it serves on port 0, which is no port".to_owned());
@@ -179,13 +182,13 @@ impl Hello {
     }
 
     /// The hello as the fields of a form or a query, in the order they
-    /// are written.
+    /// are written. No endpoint is written as an empty one.
     #[must_use]
     pub fn fields(&self) -> [(&'static str, String); 5] {
         [
             ("did", self.did.clone()),
             ("wgPublicKey", self.wg_public_key.clone()),
-            ("endpoint", self.endpoint.clone()),
+            ("endpoint", self.endpoint.clone().unwrap_or_default()),
             ("servePort", self.serve_port.to_string()),
             ("repo", self.repo.clone()),
         ]
@@ -206,7 +209,7 @@ impl Hello {
         let hello = Hello {
             did: field("did")?,
             wg_public_key: field("wgPublicKey")?,
-            endpoint: field("endpoint")?,
+            endpoint: fields.get("endpoint").filter(|at| !at.is_empty()).cloned(),
             serve_port: serve_port
                 .map_err(|_| ConnectError::NotAHello("its servePort is no port".to_owned()))?,
             repo: field("repo")?,
@@ -331,7 +334,9 @@ impl Connections {
     ///
     /// A peer connected under that name already is held to: the same
     /// DID and tunnel key again may say a new address or a new repo,
-    /// and another DID or key is refused.
+    /// and another DID or key is refused. Only the user's peer, kept
+    /// as [`USER`], may give no endpoint: it sends first, and a peer it
+    /// could not send to would never be met.
     ///
     /// # Errors
     ///
@@ -340,6 +345,10 @@ impl Connections {
     /// cannot be written.
     pub fn keep(&self, name: &str, hello: &Hello) -> Result<bool, ConnectError> {
         let hello = hello.clone().checked()?;
+        if name != USER && hello.endpoint.is_none() {
+            let why = "it gives no address to be sent to, and only the user's peer may";
+            return Err(ConnectError::NotAHello(why.to_owned()));
+        }
         let path = self.file(name)?;
         let _writing = self.writing();
         if let Some(held) = self.get(name)? {

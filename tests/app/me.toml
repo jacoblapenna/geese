@@ -1,0 +1,22 @@
+# The app's own peer in tests/app/run.sh. STATE is a folder the test
+# makes. It gives no [tunnel] endpoint: nothing can send to it first.
+name = "me"
+role = "user"
+state = "STATE/me"
+
+[tunnel]
+interface = "wg0"
+port = 51829
+serve_port = 2583
+
+[peers]
+model = "model"
+services = ["standin"]
+
+[pages]
+model = "http://127.0.0.1:18101/"
+standin = "http://127.0.0.1:18102/"
+
+[dashboard]
+listen = "127.0.0.1:18100"
+archive = "STATE/archive"

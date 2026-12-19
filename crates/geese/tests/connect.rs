@@ -30,7 +30,7 @@ async fn hello() -> Hello {
     Hello {
         did: did().await,
         wg_public_key: key(),
-        endpoint: "service.example.com:51820".to_owned(),
+        endpoint: Some("service.example.com:51820".to_owned()),
         serve_port: 2583,
         repo: did().await,
     }
@@ -84,9 +84,15 @@ async fn a_hello_is_whole_or_it_is_refused() {
         |h| h.wg_public_key = "key".to_owned(),
         "WireGuard public key",
     );
-    wrong(|h| h.endpoint = "example.com".to_owned(), "not host:port");
-    wrong(|h| h.endpoint = "example.com:0".to_owned(), "not host:port");
-    wrong(|h| h.endpoint = ":51820".to_owned(), "not host:port");
+    wrong(
+        |h| h.endpoint = Some("example.com".to_owned()),
+        "not host:port",
+    );
+    wrong(
+        |h| h.endpoint = Some("example.com:0".to_owned()),
+        "not host:port",
+    );
+    wrong(|h| h.endpoint = Some(":51820".to_owned()), "not host:port");
     // a host is a name or an address, and nothing a tunnel cannot be told
     for host in [
         "<script>x</script>",
@@ -97,17 +103,28 @@ async fn a_hello_is_whole_or_it_is_refused() {
         "::1",
     ] {
         let mut hello = whole.clone();
-        hello.endpoint = format!("{host}:51820");
+        hello.endpoint = Some(format!("{host}:51820"));
         assert!(hello.checked().is_err(), "{host}");
     }
     for host in ["192.0.2.1", "[2001:db8::1]", "service", "a-b.example.com"] {
         let mut hello = whole.clone();
-        hello.endpoint = format!("{host}:51820");
+        hello.endpoint = Some(format!("{host}:51820"));
         assert!(hello.checked().is_ok(), "{host}");
     }
     wrong(|h| h.serve_port = 0, "port 0");
 
-    for missing in ["did", "wgPublicKey", "endpoint", "servePort", "repo"] {
+    // a peer nobody can send to first gives no endpoint, and says so
+    // by an empty one
+    let mut fields = read.clone();
+    fields.insert("endpoint".to_owned(), String::new());
+    let waits = Hello::from_fields(&fields).unwrap();
+    assert_eq!(waits.endpoint, None);
+    assert_eq!(waits.fields()[2], ("endpoint", String::new()));
+    assert!(!serde_json::to_string(&waits).unwrap().contains("endpoint"));
+    fields.remove("endpoint");
+    assert_eq!(Hello::from_fields(&fields).unwrap(), waits);
+
+    for missing in ["did", "wgPublicKey", "servePort", "repo"] {
         let mut fields = read.clone();
         fields.remove(missing);
         let said = Hello::from_fields(&fields).unwrap_err().to_string();
@@ -151,7 +168,7 @@ async fn a_connection_is_kept_and_held_to() {
 
     // the same peer may move, or keep another repo
     let mut moved = first.clone();
-    moved.endpoint = "elsewhere.example.com:51821".to_owned();
+    moved.endpoint = Some("elsewhere.example.com:51821".to_owned());
     moved.repo = did().await;
     assert!(kept.keep("time", &moved).unwrap());
     assert_eq!(kept.get("time").unwrap(), Some(moved.clone()));
@@ -161,6 +178,14 @@ async fn a_connection_is_kept_and_held_to() {
             .count(),
         1
     );
+
+    // only the user's peer may give no address to be sent to
+    let mut waits = moved.clone();
+    waits.endpoint = None;
+    let said = kept.keep("time", &waits).unwrap_err().to_string();
+    assert!(said.contains("only the user's peer may"), "{said}");
+    assert!(kept.keep(geese::connect::USER, &waits).unwrap());
+    assert!(kept.forget(geese::connect::USER).unwrap());
 
     // another peer under the same name is refused until this one is forgotten
     let other = hello().await;

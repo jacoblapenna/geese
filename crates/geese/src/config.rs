@@ -16,7 +16,8 @@
 //! the interface, the ports, the address other peers send to, a model's
 //! endpoint, a server's command line: each is the operator's to say,
 //! and a file that leaves one out is refused with the name of what is
-//! missing.
+//! missing. One thing may be left out, and only by the user's peer: the
+//! address other peers send to, when nothing can send to it first.
 //!
 //! ```toml
 //! name = "me"
@@ -118,8 +119,10 @@ pub struct TunnelConfig {
     /// The UDP port WireGuard listens on.
     pub port: u16,
     /// Where other peers send to, as `host:port`: this machine as they
-    /// can reach it. It is in the hello this peer hands over.
-    pub endpoint: String,
+    /// can reach it. It is in the hello this peer hands over. The user's
+    /// peer may give none, when nothing can send to it first: it then
+    /// sends first to every peer it is connected to.
+    pub endpoint: Option<String>,
     /// The TCP port the repos are served on, at this peer's address
     /// inside the tunnel and nowhere else.
     pub serve_port: u16,
@@ -341,16 +344,25 @@ impl Config {
                 file.name
             )));
         }
-        let endpoint = &file.tunnel.endpoint;
-        let port = endpoint
-            .rsplit_once(':')
-            .map(|(host, port)| (host, port.parse::<u16>()));
-        // a port of 0 is no port another peer can send to
-        if !matches!(port, Some((host, Ok(1..))) if !host.is_empty()) {
-            return Err(says(format!(
-                "gives [tunnel] endpoint as {endpoint:?}: it is host:port, where other peers \
-                 send to"
-            )));
+        match &file.tunnel.endpoint {
+            Some(endpoint) => {
+                // held to what a hello is, so that one this peer hands over is
+                // never refused for its address
+                if !crate::connect::is_endpoint(endpoint) {
+                    return Err(says(format!(
+                        "gives [tunnel] endpoint as {endpoint:?}: it is host:port, where other \
+                         peers send to"
+                    )));
+                }
+            }
+            // two peers that both wait to be sent to never meet
+            None if file.role != "user" => {
+                return Err(says(
+                    "gives no [tunnel] endpoint: only the user's peer may leave it out, and \
+                     then sends first to every other peer",
+                ));
+            }
+            None => {}
         }
         for (key, port) in [
             ("port", file.tunnel.port),
@@ -492,6 +504,14 @@ impl Config {
                 return Err(says(format!(
                     "names a peer {peer:?} under [peers]: a peer's name is 1 to 64 lower-case \
                      letters, digits and hyphens, starting with a letter or digit"
+                )));
+            }
+            // the name every other peer keeps the user's peer under, and
+            // the one name kept with no address to be sent to
+            if peer == crate::connect::USER {
+                return Err(says(format!(
+                    "names a peer {peer:?} under [peers]: that is what every other peer calls \
+                     this one, so choose another"
                 )));
             }
             if !names.insert(peer) {
