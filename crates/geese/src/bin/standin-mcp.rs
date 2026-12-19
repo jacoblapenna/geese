@@ -20,7 +20,9 @@
 //! Flags: `--pages` sends the tool list one tool at a time;
 //! `--chatty` sends a notification and a request of its own before each
 //! answer; `--refuse-initialize` answers the first request with an
-//! error.
+//! error; `--needs NAME` refuses the first request unless the
+//! environment variable `NAME` is set, as a server that wants a key
+//! does.
 
 use std::io::{BufRead, Write};
 
@@ -34,6 +36,11 @@ fn main() {
         flag("--chatty"),
         flag("--refuse-initialize"),
     );
+
+    // a server that wants a credential in its environment, and has none
+    let needs = flags.iter().position(|flag| flag == "--needs");
+    let needs = needs.and_then(|at| flags.get(at + 1));
+    let unmet = needs.is_some_and(|name| std::env::var_os(name).is_none_or(|v| v.is_empty()));
 
     let mut out = std::io::stdout().lock();
     let mut asked_of_client = 0u64;
@@ -67,6 +74,7 @@ fn main() {
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let answer = match method.as_str().unwrap_or_default() {
             "initialize" if refuse => Err((-32600, "this server refuses everyone")),
+            "initialize" if unmet => Err((-32600, "this server was given no key")),
             "initialize" => Ok(json!({
                 "protocolVersion": params.get("protocolVersion").cloned().unwrap_or(Value::Null),
                 "capabilities": { "tools": { "listChanged": true } },

@@ -149,13 +149,20 @@ fn model(folder: &Path) -> Config {
 }
 
 fn service(folder: &Path, name: &str, command: &str) -> Config {
-    let mut rest = format!("{BETWEEN}[server]\ncommand = [{command:?}]\npatience_seconds = 20\n");
+    service_with(folder, name, &[command], "")
+}
+
+/// A service peer whose server is run with `command`, with more of the
+/// config file after its `[server]` table.
+fn service_with(folder: &Path, name: &str, command: &[&str], more: &str) -> Config {
+    let mut rest = format!("{BETWEEN}[server]\ncommand = {command:?}\npatience_seconds = 20\n");
     // where a coverage run asks an instrumented program to write
     if let Ok(profile) = std::env::var("LLVM_PROFILE_FILE") {
         rest.push_str(&format!(
             "[server.environment]\nLLVM_PROFILE_FILE = {profile:?}\n"
         ));
     }
+    rest.push_str(more);
     config(folder, name, "service", &rest)
 }
 
@@ -404,6 +411,177 @@ async fn a_peer_started_again_is_the_same_peer_and_drops_readers_no_longer_named
     assert_eq!(readers("me", "concierge").await, 1);
 }
 
+/// Every file under `folder`, but for the one folder a secret belongs in.
+fn files_outside(folder: &Path, but: &Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path == but {
+            continue;
+        }
+        if path.is_dir() {
+            found.extend(files_outside(&path, but));
+        } else {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[tokio::test]
+async fn a_key_typed_on_the_services_own_page_reaches_its_server_and_nothing_else() {
+    const SECRET: &str = "geese-test-secret-4f1c9a";
+    let folder = tempfile::tempdir().unwrap();
+    let at = folder.path();
+    let servers = Servers::default();
+    let me = stand(&servers, user(at, &["keyed"])).await;
+    let desk = stand(&servers, concierge(at, &["keyed"])).await;
+    let thinker = stand(&servers, model(at)).await;
+    let login = "[login]\nlisten = \"127.0.0.1:0\"\nsecrets = [\"API_KEY\"]\n";
+    let command = [standin(), "--needs".to_owned(), "API_KEY".to_owned()];
+    let command: Vec<&str> = command.iter().map(String::as_str).collect();
+    let tool = stand(&servers, service_with(at, "keyed", &command, login)).await;
+    let (me, desk, thinker, tool) =
+        tokio::join!(me.start(), desk.start(), thinker.start(), tool.start());
+    let (me, _) = me.unwrap();
+    let (tool, told) = tool.unwrap();
+    let _others = (desk.unwrap(), thinker.unwrap());
+    let base = format!("http://{}", me.dashboard().unwrap());
+    let page = format!("http://{}", tool.login().unwrap());
+    assert_eq!(me.login(), None);
+    let told = told.lock().unwrap().clone();
+    let line = format!("this service's own page is at {page}/");
+    assert!(told.contains(&line), "{told:?}");
+
+    // with nothing typed, it stands by: no tools, and it says what it
+    // needs and where to give it
+    let service = |state: &Value| state["services"][0].clone();
+    let waiting = state(&base, "the service to say what it needs", |state| {
+        let status = service(state)["status"].clone();
+        status["needs"].is_string().then_some(status)
+    })
+    .await;
+    let needs = waiting["needs"].as_str().unwrap();
+    assert!(needs.contains("API_KEY"), "{needs}");
+    assert_eq!(waiting["login"], format!("{page}/"));
+    assert_eq!(waiting["tools"], 0);
+
+    // typed on the service peer's own page
+    let typed = async |path: &str, form: String| {
+        let request = reqwest::Client::new()
+            .post(format!("{page}{path}"))
+            .header("origin", &page)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(form);
+        let answer = request.send().await.unwrap();
+        assert!(answer.status().is_success(), "{}", answer.status());
+    };
+    typed("/keep", format!("name=API_KEY&value={SECRET}")).await;
+    state(&base, "the service to offer its tools", |state| {
+        let service = service(state);
+        let ready = service["tools"].as_array()?.len() == 6 && service["status"]["needs"].is_null();
+        ready.then_some(())
+    })
+    .await;
+
+    // the server was given it, and does its work
+    let rules = json!({ "tools": [
+        { "name": "echo", "mode": "ask" },
+        { "name": "environment", "mode": "allow" },
+    ], "otherwise": "block" });
+    let rules_at = format!("{base}/api/services/keyed/rules");
+    assert_eq!(asked(Method::PUT, &rules_at, Some(rules)).await.0, 200);
+    let words = json!({ "words": "Please run environment {} for me." });
+    assert_eq!(
+        asked(Method::POST, &format!("{base}/api/asks"), Some(words))
+            .await
+            .0,
+        200
+    );
+    let given = state(&base, "what the server was given", |state| {
+        let call = state["asks"][0]["calls"].get(0)?.clone();
+        (call["state"] == "done").then_some(call["result"].clone())
+    })
+    .await;
+    assert!(given.as_str().unwrap().contains("API_KEY"), "{given}");
+    let done = ask_and_approve(&base, "keyed").await;
+    assert_eq!(done["answer"], "The tool said: honk");
+
+    // and it is in the one folder it belongs in: no repo, no archive,
+    // no card, no pin and no place holds it
+    let kept = at.join("keyed/secrets");
+    assert_eq!(
+        std::fs::read_to_string(kept.join("API_KEY")).unwrap(),
+        SECRET
+    );
+    let elsewhere = files_outside(at, &kept);
+    assert!(elsewhere.len() > 20, "{}", elsewhere.len());
+    for file in elsewhere {
+        let bytes = std::fs::read(&file).unwrap();
+        let found = bytes
+            .windows(SECRET.len())
+            .any(|part| part == SECRET.as_bytes());
+        assert!(!found, "the secret is in {}", file.display());
+    }
+
+    // forgotten, the server is stopped and the service stands by again
+    typed("/forget", "name=API_KEY".to_owned()).await;
+    state(&base, "the service to stand by again", |state| {
+        let service = service(state);
+        let stood = service["status"]["needs"].is_string() && service["tools"] == json!([]);
+        stood.then_some(())
+    })
+    .await;
+    // typed again, it is back at work
+    typed("/keep", "name=API_KEY&value=".to_owned() + SECRET).await;
+    state(&base, "the service to come back", |state| {
+        (service(state)["tools"].as_array()?.len() == 6).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_server_that_will_not_start_with_what_was_typed_is_said_and_waited_on() {
+    let folder = tempfile::tempdir().unwrap();
+    let at = folder.path();
+    let servers = Servers::default();
+    let me = stand(&servers, user(at, &["keyed"])).await;
+    let desk = stand(&servers, concierge(at, &["keyed"])).await;
+    let thinker = stand(&servers, model(at)).await;
+    // the server wants a key the page does not ask for: whatever is
+    // typed, it refuses to start
+    let login = "[login]\nlisten = \"127.0.0.1:0\"\nsecrets = [\"API_KEY\"]\n";
+    let command = [standin(), "--needs".to_owned(), "ANOTHER".to_owned()];
+    let command: Vec<&str> = command.iter().map(String::as_str).collect();
+    let tool = stand(&servers, service_with(at, "keyed", &command, login)).await;
+    let (me, desk, thinker, tool) =
+        tokio::join!(me.start(), desk.start(), thinker.start(), tool.start());
+    let (me, (mut tool, _)) = (me.unwrap().0, tool.unwrap());
+    let _others = (desk.unwrap(), thinker.unwrap());
+    let base = format!("http://{}", me.dashboard().unwrap());
+    let page = format!("http://{}", tool.login().unwrap());
+
+    let request = reqwest::Client::new()
+        .post(format!("{page}/keep"))
+        .header("origin", &page)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body("name=API_KEY&value=wrong");
+    assert!(request.send().await.unwrap().status().is_success());
+    let needs = state(
+        &base,
+        "the service to say its server did not start",
+        |state| {
+            let needs = state["services"][0]["status"]["needs"].as_str()?.to_owned();
+            needs.contains("did not start").then_some(needs)
+        },
+    )
+    .await;
+    assert!(needs.contains("this server was given no key"), "{needs}");
+    // the peer is still there, waiting for what is typed next
+    let stopped = tokio::time::timeout(Duration::from_millis(100), tool.stopped());
+    assert!(stopped.await.is_err());
+}
+
 #[tokio::test]
 async fn a_peer_that_cannot_have_what_its_role_needs_does_not_start() {
     let folder = tempfile::tempdir().unwrap();
@@ -482,31 +660,47 @@ fn a_running_peer_reads_inside_the_tunnel() {
     assert!(matches!(why, PeerError::Tunnel(_)), "{why}");
 }
 
-/// For working on the page: a whole install in this process, with the
-/// stand-in model and server, left running with the dashboard on a port
-/// you name. Not run with the other tests.
+/// For working on the pages: a whole install in this process, with the
+/// stand-in model and two stand-in servers, one of which wants a key
+/// typed on its own page. Left running with the dashboard on a port you
+/// name. Not run with the other tests.
 ///
 /// ```bash
 /// GEESE_PAGE_PORT=8080 cargo test -p geese --test peer -- --ignored --nocapture
 /// ```
 #[tokio::test]
-#[ignore = "runs until it is stopped: for looking at the page in a browser"]
+#[ignore = "runs until it is stopped: for looking at the pages in a browser"]
 async fn an_install_to_look_at() {
     let folder = tempfile::tempdir().unwrap();
     let at = folder.path();
     let servers = Servers::default();
-    let me = stand(&servers, user(at, &["standin"])).await;
-    let desk = stand(&servers, concierge(at, &["standin"])).await;
+    let services = ["standin", "keyed"];
+    let me = stand(&servers, user(at, &services)).await;
+    let desk = stand(&servers, concierge(at, &services)).await;
     let thinker = stand(&servers, model(at)).await;
     let tool = stand(&servers, service(at, "standin", &standin())).await;
-    let (me, desk, thinker, tool) =
-        tokio::join!(me.start(), desk.start(), thinker.start(), tool.start());
+    let login = "[login]\nlisten = \"127.0.0.1:0\"\nsecrets = [\"API_KEY\"]\n";
+    let command = [standin(), "--needs".to_owned(), "API_KEY".to_owned()];
+    let command: Vec<&str> = command.iter().map(String::as_str).collect();
+    let keyed = stand(&servers, service_with(at, "keyed", &command, login)).await;
+    let (me, desk, thinker, tool, keyed) = tokio::join!(
+        me.start(),
+        desk.start(),
+        thinker.start(),
+        tool.start(),
+        keyed.start()
+    );
     let running = (
         me.unwrap().0,
         desk.unwrap(),
         thinker.unwrap(),
         tool.unwrap(),
+        keyed.unwrap().0,
     );
     println!("the page is at http://{}", running.0.dashboard().unwrap());
+    println!(
+        "keyed's own page is at http://{}",
+        running.4.login().unwrap()
+    );
     std::future::pending::<()>().await;
 }

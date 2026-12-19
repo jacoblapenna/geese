@@ -79,6 +79,24 @@
     <p class="trouble small" role="alert">Cannot be read right now: {service.trouble}</p>
   {/if}
 
+  {#if service.status?.needs}
+    <p class="small needs" role="status">
+      <strong>Not running:</strong> {service.status.needs}.
+    </p>
+  {/if}
+  {#if service.status?.login}
+    <p class="small">
+      <a
+        href={service.status.login}
+        target="_blank"
+        rel="noreferrer"
+        title="This page is served by the service peer itself, on this machine only. What you type there stays in its container: this dashboard never sees it. It exists because the service is an MCP server and not a peer."
+      >
+        {service.status.needs ? 'Open this service’s own page to give it' : 'This service’s own page: its key or token'}
+      </a>
+    </p>
+  {/if}
+
   {#if service.rules === null}
     <p class="small">
       <strong>No rules signed.</strong> Every call to this service is refused until you sign some.
@@ -185,5 +203,13 @@
 
   li {
     flex-wrap: nowrap;
+  }
+
+  .needs {
+    color: var(--plain);
+  }
+
+  a {
+    color: var(--accent);
   }
 </style>

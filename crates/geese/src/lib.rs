@@ -19,6 +19,7 @@ pub mod dashboard;
 pub mod host;
 pub mod identity;
 pub mod inference;
+pub mod login;
 pub mod mcp;
 pub mod peer;
 pub mod records;

@@ -123,9 +123,12 @@ refused. The other roles have one table more:
 `[dashboard]` (a loopback address to listen on and a folder for the
 archive) for the user's peer, `[model]` (an endpoint and a model's name,
 or `kind = "rote"` for the stand-in) for a model peer, and `[server]`
-(the MCP server's command line, and an environment for it if it wants
-one) for a service peer. A credential written there is in that one
-peer's file and goes to that one server. `geese run` brings
+(the MCP server's command line, and an environment for its settings)
+for a service peer, which also has `[login]` when its server wants a
+credential: a loopback address for the peer's own page, and the names
+of the environment variables the server reads a credential from. What
+is typed on that page is kept in the peer's state folder, never in the
+config file. `geese run` brings
 up the peer's WireGuard interface, so it needs `CAP_NET_ADMIN` and
 nothing else; in a container, drop every other capability.
 
@@ -164,9 +167,12 @@ delete a record, and reading the state or a trail signs nothing. The peer checks
 is for its own address and from its own page, because loopback is every
 page open in the browser, and the page is sent with a policy that lets
 it load only its own files. It is built into the `geese` binary:
-nothing is fetched from anywhere, and no Node runs. What is not built
-yet is the login page a service peer serves for an MCP server that
-wants one, and `geese add` with the one command that starts it all;
+nothing is fetched from anywhere, and no Node runs. A service
+peer whose MCP server wants a key or a token serves a page of its own,
+linked from the dashboard and also on loopback only: what is typed
+there is kept in that one peer's folder, handed to that one server, and
+written in no record. What is not built yet is logging in to a server
+through OAuth, and `geese add` with the one command that starts it all;
 until then the page is reached from inside the user's peer's own
 machine or container. The
 model peer speaks to any endpoint with the chat completions protocol, a

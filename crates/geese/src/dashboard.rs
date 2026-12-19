@@ -362,6 +362,9 @@ impl Seen {
                 "tools": status.tools,
                 "unoffered": unoffered.collect::<Vec<_>>(),
                 "userRev": status.user_rev,
+                // the service peer's own page, and what it waits for
+                "login": status.login,
+                "needs": status.needs,
                 "createdAt": status.created_at,
             })
         });

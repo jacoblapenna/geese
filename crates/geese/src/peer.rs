@@ -27,6 +27,10 @@
 //! | model     | `proposals`     | what the model proposed       | concierge, user    |
 //! | service   | `service`       | its tools, answers and status | concierge, user    |
 //!
+//! A service peer whose MCP server needs a credential also serves a
+//! page of its own ([`login`](crate::login)) and stands by, offering no
+//! tools, until what the server needs has been typed there.
+//!
 //! The user's peer reads everything, to keep the trail. Nothing reads
 //! a desk it has no row for.
 //!
@@ -34,6 +38,7 @@
 //! peer stands on. A running peer stands on its tunnel
 //! ([`Tunnelled`]); a test stands its peers on something in-process.
 
+use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -50,8 +55,9 @@ use crate::config::{Config, ModelConfig, Role, ServerConfig};
 use crate::dashboard::{self, Dashboard, DashboardError, ServiceView, Views};
 use crate::host::{Host, HostError, Reader};
 use crate::inference::{Inference, InferenceError, ModelError, OpenAi, Rote};
+use crate::login::{self, LoginError, Secrets};
 use crate::mcp::{McpError, Program, Stdio};
-use crate::service::{Service, ServiceError};
+use crate::service::{self, Service, ServiceError};
 use crate::tunnel::{self, TunnelError};
 use crate::user::{User, UserError};
 use crate::watch::{Pace, Watch, WatchError};
@@ -107,6 +113,10 @@ pub enum PeerError {
         /// What the file system said.
         source: std::io::Error,
     },
+    /// A service peer's own page could not be served, or what was typed
+    /// on it could not be read.
+    #[error(transparent)]
+    Login(#[from] LoginError),
     /// The MCP server could not be started.
     #[error("the MCP server could not be started: {0}")]
     Server(#[from] McpError),
@@ -191,6 +201,63 @@ pub struct Running {
     work: JoinHandle<PeerError>,
     reconciling: JoinHandle<()>,
     dashboard: Option<dashboard::Serving>,
+    login: Option<login::Serving>,
+}
+
+/// A service peer whose server needs a credential: it stands by until
+/// every one is typed on its page, runs the server with them, and
+/// starts the server again whenever one is replaced or forgotten.
+struct LoggedIn {
+    desk: RepoHandle,
+    program: Program,
+    secrets: Secrets,
+    page: String,
+    state: PathBuf,
+}
+
+impl LoggedIn {
+    async fn run(self, mut calls: Watch, mut control: Watch) -> Result<Infallible, PeerError> {
+        let mut changes = self.secrets.changes();
+        loop {
+            // seen now, so a change while the server starts is not missed
+            changes.borrow_and_update();
+            let missing = self.secrets.missing()?;
+            let needs = if missing.is_empty() {
+                let mut program = self.program.clone();
+                program.environment.extend(self.secrets.kept()?);
+                match Stdio::start(&program).await {
+                    Ok(server) => {
+                        let service =
+                            Service::new(self.desk.clone(), server, calls, control, &self.state);
+                        let mut service = service.with_login(&self.page);
+                        tokio::select! {
+                            stopped = service.run_here() => return Err(stopped.into()),
+                            _ = changes.changed() => {}
+                        }
+                        // the server goes with the service, and the
+                        // next turn starts one with what is kept now
+                        (calls, control) = service.into_watches();
+                        continue;
+                    }
+                    // a server that will not start with what was typed
+                    // is a thing to tell the user, never a reason to
+                    // stop: the fix is typed on the same page
+                    Err(refused) => {
+                        format!("its server did not start with what is kept: {refused}")
+                    }
+                }
+            } else {
+                format!(
+                    "its server needs {}, typed on this service's own page",
+                    missing.join(", ")
+                )
+            };
+            service::stand_by(&self.desk, &self.page, &needs).await?;
+            if changes.changed().await.is_err() {
+                return Err(PeerError::Ended("the service's page stopped".to_owned()));
+            }
+        }
+    }
 }
 
 impl Running {
@@ -198,6 +265,13 @@ impl Running {
     #[must_use]
     pub fn dashboard(&self) -> Option<std::net::SocketAddr> {
         self.dashboard.as_ref().map(dashboard::Serving::at)
+    }
+
+    /// Where this service peer's own page is served, when its server
+    /// needs a credential.
+    #[must_use]
+    pub fn login(&self) -> Option<std::net::SocketAddr> {
+        self.login.as_ref().map(login::Serving::at)
     }
 
     /// Wait for the role's work to stop, and answer with why. A peer's
@@ -292,6 +366,7 @@ impl Peer {
         say: Say,
     ) -> Result<Running, PeerError> {
         let mut dashboard = None;
+        let mut login_page = None;
         let me = self.config.name.as_str();
         let work = match &self.config.role {
             Role::User {
@@ -394,6 +469,7 @@ impl Peer {
                 user,
                 concierge,
                 server,
+                login,
             } => {
                 let user = self.meet(user, "user", &[me], tempo, &say).await?;
                 let concierge = self
@@ -407,9 +483,33 @@ impl Peer {
                 let folder = self.config.state.join(CONTROL);
                 let source = ground.source(&user, did)?;
                 let control = Watch::start_frozen(did, source, &folder, tempo.pace)?;
-                let server = Stdio::start(&program(server)).await?;
-                let service = Service::new(desk, server, calls, control, &self.config.state);
-                tokio::spawn(async move { PeerError::from(service.run().await) })
+                let state = self.config.state.clone();
+                match login {
+                    None => {
+                        let server = Stdio::start(&program(server)).await?;
+                        let service = Service::new(desk, server, calls, control, &state);
+                        tokio::spawn(async move { PeerError::from(service.run().await) })
+                    }
+                    Some(login) => {
+                        let secrets = Secrets::open(&state, &login.secrets);
+                        let serving = login::serve(me, secrets.clone(), login.listen).await?;
+                        say(&format!("this service's own page is at {}", serving.page()));
+                        let work = LoggedIn {
+                            desk,
+                            program: program(server),
+                            secrets,
+                            page: serving.page(),
+                            state,
+                        };
+                        login_page = Some(serving);
+                        tokio::spawn(async move {
+                            match work.run(calls, control).await {
+                                Ok(never) => match never {},
+                                Err(stopped) => stopped,
+                            }
+                        })
+                    }
+                }
             }
         };
         let host = self.host.clone();
@@ -425,6 +525,7 @@ impl Peer {
             work,
             reconciling,
             dashboard,
+            login: login_page,
         })
     }
 
