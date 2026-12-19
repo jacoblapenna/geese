@@ -128,13 +128,18 @@ Each peer keeps a separate repo for each audience. A service peer reads
 the desk the concierge keeps for it and no other, and when it asks for
 another desk it gets the answer a stranger gets: the repo is not even
 admitted to exist. Who is asking is settled by the WireGuard tunnel the
-request arrives through, checked by the kernel, and never by anything
-the request says about itself. There is no token to steal and replay.
+request arrives through, and never by anything the request says about
+itself. There is no token to steal and replay.
 
 Who may read a desk is a signed record in that desk. Cutting a reader
-off is deleting the record: the tunnel closes, and a signed revocation
-stays behind saying when and why. After a crash the peer rebuilds its
-tunnels from the records alone.
+off is deleting the record: that desk closes to it, its tunnel closes
+with the last desk that admitted it, and a signed revocation stays
+behind saying when and why. After a crash the peer rebuilds its tunnels
+from the records alone.
+
+What is tested so far is the doorman and the records, against an
+in-memory interface. The real WireGuard interface, where the kernel is
+what ties a request to a key, is not built yet.
 
 With MCP, the usual shape is one agent process holding every service's
 token, each good until someone remembers to revoke it at that service.

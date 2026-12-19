@@ -80,10 +80,8 @@ mod tests {
 
     #[test]
     fn micros_count_up_from_1970() {
-        let first = micros_now();
-
-        assert!(first > 0);
-        assert!(micros_now() >= first);
+        // 2026-01-01T00:00:00Z: the clock of any machine that builds this
+        assert!(micros_now() > 1_767_225_600_000_000);
     }
 
     #[test]

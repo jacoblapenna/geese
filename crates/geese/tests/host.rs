@@ -36,6 +36,10 @@ async fn host(state: &Path) -> (Host, Arc<MemoryWireGuard>) {
     )
 }
 
+/// What the doorman answers when it will not serve a repo: the same
+/// whether the repo is gated or was never here.
+const NOT_HERE: u16 = 404;
+
 /// The status a peer gets asking for a repo here, arriving through the
 /// tunnel of `key`.
 async fn reads(host: &Host, key: &str, repo: &str) -> u16 {
@@ -84,11 +88,19 @@ async fn a_reader_reads_the_desk_it_was_admitted_to_and_no_other() {
     assert_eq!(reads(&host, &service.wg_public_key, fetch.did()).await, 200);
     // the next desk does not say it exists, to the reader of this one or
     // to anyone
-    let refused = reads(&host, &service.wg_public_key, time.did()).await;
-    assert_ne!(refused, 200);
+    let nowhere = Signer::generate(SIGNING_ALGORITHM).did_key();
+    assert_eq!(
+        reads(&host, &service.wg_public_key, time.did()).await,
+        NOT_HERE
+    );
     assert_eq!(
         reads(&host, &stranger.wg_public_key, fetch.did()).await,
-        refused
+        NOT_HERE
+    );
+    // and that is the answer for a repo this peer never had
+    assert_eq!(
+        reads(&host, &service.wg_public_key, &nowhere).await,
+        NOT_HERE
     );
     assert_eq!(host.readers("fetch").await.unwrap(), vec![service]);
     assert_eq!(host.readers("time").await.unwrap(), vec![]);
@@ -127,7 +139,10 @@ async fn an_evicted_reader_is_cut_off_and_the_desk_says_why() {
 
     assert!(host.evict("fetch", &service.did).await.unwrap());
 
-    assert_ne!(reads(&host, &service.wg_public_key, fetch.did()).await, 200);
+    assert_eq!(
+        reads(&host, &service.wg_public_key, fetch.did()).await,
+        NOT_HERE
+    );
     assert!(on(&interface).is_empty());
     assert!(host.readers("fetch").await.unwrap().is_empty());
     let repo = fetch.repo().await;
@@ -153,7 +168,10 @@ async fn evicting_a_reader_from_one_desk_leaves_its_other_desks_open() {
 
     assert_eq!(on(&interface), vec![user.wg_public_key.clone()]);
     assert_eq!(reads(&host, &user.wg_public_key, time.did()).await, 200);
-    assert_ne!(reads(&host, &user.wg_public_key, fetch.did()).await, 200);
+    assert_eq!(
+        reads(&host, &user.wg_public_key, fetch.did()).await,
+        NOT_HERE
+    );
     // and the last one closes the tunnel
     host.evict("time", &user.did).await.unwrap();
     assert!(on(&interface).is_empty());
@@ -174,7 +192,10 @@ async fn a_reader_admitted_again_with_a_new_key_loses_the_old_one() {
     host.admit("fetch", &after).await.unwrap();
 
     assert_eq!(on(&interface), vec![after.wg_public_key.clone()]);
-    assert_ne!(reads(&host, &before.wg_public_key, fetch.did()).await, 200);
+    assert_eq!(
+        reads(&host, &before.wg_public_key, fetch.did()).await,
+        NOT_HERE
+    );
     assert_eq!(reads(&host, &after.wg_public_key, fetch.did()).await, 200);
     assert_eq!(host.readers("fetch").await.unwrap(), vec![after]);
 }
