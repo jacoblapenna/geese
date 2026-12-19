@@ -11,6 +11,12 @@
 //! it shows what these repos and the ones this peer follows hold, and
 //! every button is one of the methods here.
 //!
+//! A record of the user's is signed and filed in the trail together, or
+//! not at all: if the archive will not take the proof, the repo is put
+//! back as it was and the caller is told. For the moment between the
+//! two, the record was live, and a peer that read it then may have acted
+//! on it.
+//!
 //! The user's peer also keeps the trail. It follows the concierge, the
 //! model peer and each service peer through an [`Archive`], and files a
 //! proof of its own records there as it signs them. So a call walks back
@@ -65,12 +71,30 @@ pub enum UserError {
         /// The service the rules name.
         theirs: String,
     },
+    /// A record was signed and could not be filed in the archive. The
+    /// user's repo was put back as it was, unless `undone` is false: then
+    /// the record stands, signed and with no proof kept.
+    #[error("{}", unfiled(why, *undone))]
+    Unfiled {
+        /// Why it could not be filed.
+        why: String,
+        /// Whether the repo was put back as it was.
+        undone: bool,
+    },
     /// A repo could not be followed.
     #[error(transparent)]
     Watch(#[from] WatchError),
     /// The call does not walk back to the user's words.
     #[error("the chain of custody does not hold: {0}")]
     Custody(#[from] Broken),
+}
+
+fn unfiled(why: &str, undone: bool) -> String {
+    let then = match undone {
+        true => "it was taken back, and nothing changed",
+        false => "taking it back failed too, so it stands with no proof kept",
+    };
+    format!("the record was signed and could not be filed in the archive ({why}); {then}")
 }
 
 /// A service, as the user's peer knows it.
@@ -86,6 +110,8 @@ pub struct User {
     asks: RepoHandle,
     archive: Archive,
     seats: BTreeMap<String, Seat>,
+    /// Held while a record is signed and filed.
+    signing: tokio::sync::Mutex<()>,
 }
 
 impl std::fmt::Debug for User {
@@ -116,6 +142,7 @@ impl User {
             asks,
             archive,
             seats: BTreeMap::new(),
+            signing: tokio::sync::Mutex::default(),
         }
     }
 
@@ -161,14 +188,40 @@ impl User {
             nsid: R::NSID,
             message: error.to_string(),
         })?;
+        // one signature at a time: the proof filed is of the record
+        // just written, and what was there before is known
+        let _one_at_a_time = self.signing.lock().await;
+        let before = desk.repo().await.get_record(R::NSID, rkey)?;
         desk.put_record(R::NSID, rkey, value).await?;
         // the user's own words are part of the trail, and nobody else
         // keeps them once they are replaced or taken back
-        let proof = desk.repo().await.prove(R::NSID, rkey)?;
-        self.archive
-            .keep(&proof, desk.did(), &format!("{}/{rkey}", R::NSID))
-            .await?;
-        Ok(named)
+        let filed = async {
+            let proof = desk.repo().await.prove(R::NSID, rkey)?;
+            let path = format!("{}/{rkey}", R::NSID);
+            match self.archive.keep(&proof, desk.did(), &path).await? {
+                true => Ok(()),
+                false => Err(UserError::Unfiled {
+                    why: "the proof of it did not hold".to_owned(),
+                    undone: true,
+                }),
+            }
+        };
+        let Err(unfiled) = filed.await else {
+            return Ok(named);
+        };
+        // a record that is not in the trail does not stand: the repo is
+        // put back as it was
+        let undone = match before {
+            Some(before) => desk.put_record(R::NSID, rkey, before).await.map(|_| ()),
+            None => desk.delete_record(R::NSID, rkey).await.map(|_| ()),
+        };
+        Err(UserError::Unfiled {
+            why: match unfiled {
+                UserError::Unfiled { why, .. } => why,
+                other => other.to_string(),
+            },
+            undone: undone.is_ok(),
+        })
     }
 
     /// Ask for something, in the user's words.

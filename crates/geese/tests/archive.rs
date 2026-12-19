@@ -9,10 +9,10 @@
 )]
 
 mod common;
+mod world;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use common::Wire;
 use fastatp::authz::MemoryWireGuard;
@@ -21,9 +21,10 @@ use fastatp::dagcbor::Value;
 use fastatp::repo::Repo;
 use fastatp::storage::Storage;
 use geese::archive::{Archive, ArchiveError};
-use geese::host::{Host, Reader};
-use geese::watch::{Pace, Watch};
+use geese::host::Host;
+use geese::watch::Watch;
 use serde_json::json;
+use world::{quick, wait_for};
 
 const NOTE: &str = "com.example.note";
 
@@ -52,21 +53,6 @@ fn files(folder: &Path) -> Vec<PathBuf> {
     walk(folder, &mut found);
     found.sort();
     found
-}
-
-async fn wait_for<T>(what: &str, mut look: impl AsyncFnMut() -> Option<T>) -> T {
-    let found = async {
-        loop {
-            if let Some(found) = look().await {
-                return found;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    match tokio::time::timeout(Duration::from_secs(20), found).await {
-        Ok(found) => found,
-        Err(_) => panic!("waited too long for {what}"),
-    }
 }
 
 #[tokio::test]
@@ -181,29 +167,15 @@ async fn a_whole_repo_is_archived_a_record_at_a_time_and_only_what_is_new() {
     assert_eq!(files(folder.path()).len(), 4);
 }
 
-fn quick() -> Pace {
-    Pace {
-        first: Duration::from_millis(5),
-        most: Duration::from_millis(40),
-        check: Duration::from_secs(30),
-        patience: Duration::from_secs(30),
-    }
-}
-
 /// A host with a desk, and a reader admitted to it.
 async fn hosted(folder: &Path) -> (Host, fastatp::server::RepoHandle, String) {
     let interface = Arc::new(MemoryWireGuard::new());
     let host = Host::open(&folder.join("host"), interface).await.unwrap();
     let desk = host.desk("notes").await.unwrap();
-    let reader = Reader {
-        did: Signer::generate(SIGNING_ALGORITHM).did_key(),
-        wg_public_key: MemoryWireGuard::new().public_key().unwrap(),
-    };
+    let reader = common::reader();
     host.admit("notes", &reader).await.unwrap();
     (host, desk, reader.wg_public_key)
 }
-
-use fastatp::authz::WireGuardInterface;
 
 #[tokio::test]
 async fn what_a_watch_reads_is_archived_before_it_is_shown_and_outlives_deletion() {
@@ -327,4 +299,52 @@ fn an_archive_needs_a_folder_it_can_make() {
 
     assert!(matches!(refused, ArchiveError::Disk { .. }));
     assert!(refused.to_string().contains("file"), "{refused}");
+}
+
+#[tokio::test]
+async fn a_kept_file_that_was_changed_is_written_over_when_its_record_is_read_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let archive = Archive::open(folder.path()).unwrap();
+    let mut repo = repo().await;
+    repo.put_record(NOTE, "first", note("honk")).await.unwrap();
+    let proof = repo.prove(NOTE, "first").unwrap();
+    let path = format!("{NOTE}/first");
+    archive.keep(&proof, repo.did(), &path).await.unwrap();
+    let file = files(folder.path()).remove(0);
+
+    std::fs::write(&file, "honk").unwrap();
+    assert!(archive.records().await.is_err());
+    assert!(archive.keep(&proof, repo.did(), &path).await.unwrap());
+    assert_eq!(std::fs::read(&file).unwrap(), proof);
+
+    // and the same when the whole repo is read again
+    std::fs::write(&file, "honk").unwrap();
+    let car = repo.export_car().unwrap();
+    archive.checkpoint(repo.did(), &car).await.unwrap();
+    assert_eq!(archive.records().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn one_record_kept_many_times_at_once_is_one_whole_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let archive = Archive::open(folder.path()).unwrap();
+    let mut repo = repo().await;
+    repo.put_record(NOTE, "first", note(&"honk ".repeat(20_000)))
+        .await
+        .unwrap();
+    let proof = Arc::new(repo.prove(NOTE, "first").unwrap());
+    let path = format!("{NOTE}/first");
+
+    let keeping = (0..16).map(|_| {
+        let (archive, proof) = (archive.clone(), proof.clone());
+        let (did, path) = (repo.did().to_owned(), path.clone());
+        tokio::spawn(async move { archive.keep(&proof, &did, &path).await.unwrap() })
+    });
+    for kept in keeping.collect::<Vec<_>>() {
+        assert!(kept.await.unwrap());
+    }
+
+    let kept = files(folder.path());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(std::fs::read(&kept[0]).unwrap(), *proof);
 }

@@ -48,7 +48,8 @@ use crate::rules::Refusal;
 /// one a reader verified is kept.
 #[derive(Debug, Clone, Default)]
 pub struct Records {
-    held: HashMap<String, Vec<(Cid, Value)>>,
+    /// By address, then by hash.
+    held: HashMap<String, HashMap<String, Value>>,
 }
 
 impl Records {
@@ -59,17 +60,15 @@ impl Records {
     }
 
     /// Add the record that `uri` held under the hash `cid`.
-    pub fn insert(&mut self, uri: String, cid: Cid, value: Value) {
+    pub fn insert(&mut self, uri: String, cid: &Cid, value: Value) {
         let versions = self.held.entry(uri).or_default();
-        if !versions.iter().any(|(held, _)| *held == cid) {
-            versions.push((cid, value));
-        }
+        versions.entry(cid.to_string()).or_insert(value);
     }
 
     /// How many records are held, every version counted.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.held.values().map(Vec::len).sum()
+        self.held.values().map(HashMap::len).sum()
     }
 
     /// Whether none is held.
@@ -78,9 +77,9 @@ impl Records {
         self.held.is_empty()
     }
 
-    /// Every record `uri` is known to have held.
-    fn at(&self, uri: &str) -> &[(Cid, Value)] {
-        self.held.get(uri).map_or(&[], Vec::as_slice)
+    /// Every record `uri` is known to have held, by hash.
+    fn at(&self, uri: &str) -> Option<&HashMap<String, Value>> {
+        self.held.get(uri)
     }
 }
 
@@ -139,7 +138,7 @@ pub fn read(mirror: &RepoMirror, records: &mut Records) -> Result<(), Broken> {
             .get_record(collection, rkey)
             .map_err(|error| Broken(format!("the record at {uri} cannot be read: {error}")))?;
         if let Some(value) = value {
-            records.insert(uri, cid.clone(), value);
+            records.insert(uri, cid, value);
         }
     }
     Ok(())
@@ -148,16 +147,15 @@ pub fn read(mirror: &RepoMirror, records: &mut Records) -> Result<(), Broken> {
 /// The record a ref names, if it is there, unchanged, and of this kind.
 fn follow<R: Record>(records: &Records, named: &Ref, step: &str) -> Result<R, Broken> {
     let uri = &named.uri;
-    let versions = records.at(uri);
-    if versions.is_empty() {
+    let Some(versions) = records.at(uri) else {
         return Err(Broken(format!("{step}: no record at {uri}")));
-    }
+    };
     // the one that was named: held under that hash, and hashing to it
-    let named_one = versions.iter().find(|(cid, value)| {
+    let named_one = versions.get(&named.cid).filter(|value| {
         let hashed = cid_of(value).map(|cid| cid.to_string());
-        cid.to_string() == named.cid && hashed.as_deref() == Ok(named.cid.as_str())
+        hashed.as_deref() == Ok(named.cid.as_str())
     });
-    let Some((_, value)) = named_one else {
+    let Some(value) = named_one else {
         return Err(Broken(format!(
             "{step}: the record at {uri} is not the one that was named"
         )));

@@ -46,6 +46,7 @@ use fastatp::repo::Repo;
 use fastatp::resolver::KeyResolver;
 use fastatp::source::{Checkpoint, FrameSource, SourceError};
 use fastatp::storage::Storage;
+use fastatp::tid::generate_tid;
 use thiserror::Error;
 
 use crate::custody::Records;
@@ -158,7 +159,9 @@ impl Archive {
             self.0.unproved.fetch_add(1, Ordering::Relaxed);
             return Ok(false);
         };
-        if tokio::fs::try_exists(&file).await.map_err(disk(&file))? {
+        // a file already there is left only if it is still a proof of
+        // this record. One that was changed is written over
+        if self.holds(&file, did, path, &cid).await? {
             return Ok(true);
         }
         let folder = file.parent().unwrap_or(&self.0.folder).to_owned();
@@ -169,10 +172,12 @@ impl Archive {
             .map_err(disk(&folder))?;
         // written whole under another name, then given its own: a file
         // in the archive is a whole proof or is not there
-        let partial = folder.join(format!(".{cid}.partial"));
+        // under a name no other write has, so two keeping the same
+        // record at once each rename a whole file of their own
+        let partial = folder.join(format!(".{cid}.{}.partial", generate_tid()));
         let written = async {
             let mut options = tokio::fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
+            options.write(true).create_new(true);
             #[cfg(unix)]
             options.mode(0o600);
             let mut out = options.open(&partial).await?;
@@ -180,8 +185,32 @@ impl Archive {
             out.sync_all().await?;
             tokio::fs::rename(&partial, &file).await
         };
-        written.await.map_err(disk(&file))?;
+        let written = written.await;
+        if written.is_err() {
+            // nothing half-written is left to be found
+            let _ = tokio::fs::remove_file(&partial).await;
+        }
+        written.map_err(disk(&file))?;
         Ok(true)
+    }
+
+    /// Whether `file` is there and is a proof that the repo of `did`
+    /// held, at `path`, the record with the hash `cid`.
+    async fn holds(
+        &self,
+        file: &Path,
+        did: &str,
+        path: &str,
+        cid: &str,
+    ) -> Result<bool, ArchiveError> {
+        let kept = match tokio::fs::read(file).await {
+            Ok(kept) => kept,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(disk(file)(error)),
+        };
+        let expect = Expect::any().signer(did).path(path);
+        let proved = proof::verify(&kept, &KeyResolver, expect).await;
+        Ok(proved.is_ok_and(|proved| proved.record_cid.to_string() == cid))
     }
 
     /// Keep what one frame of the stream of `did` proves: each record
@@ -198,7 +227,10 @@ impl Archive {
         for path in paths {
             // the blocks a commit travels with are the commit, every
             // tree node it changed and every record it wrote: a proof of
-            // each of those records as it stands
+            // each of those records as it stands. A commit that writes
+            // many records is kept, and checked, once for each: cutting
+            // one record's path out of it takes the tree code FastATP
+            // keeps to itself
             self.keep(&blocks, did, &path).await?;
         }
         Ok(())
@@ -227,7 +259,7 @@ impl Archive {
             let Some(file) = self.file(did, collection, rkey, &cid.to_string()) else {
                 continue;
             };
-            if !tokio::fs::try_exists(&file).await.map_err(disk(&file))? {
+            if !self.holds(&file, did, path, &cid.to_string()).await? {
                 wanted.push((collection, rkey, path));
             }
         }
@@ -284,7 +316,7 @@ impl Archive {
                 return Err(spoiled("it proves another record".to_owned()));
             }
             let uri = format!("at://{did}/{path}");
-            records.insert(uri, proved.record_cid, proved.record);
+            records.insert(uri, &proved.record_cid, proved.record);
         }
         Ok(records)
     }

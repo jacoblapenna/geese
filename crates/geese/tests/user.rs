@@ -210,12 +210,10 @@ async fn a_changed_file_in_the_archive_is_an_error_and_never_a_record() {
     let ask = cast.ask(WORDS).await;
     let files = proofs(&cast);
     assert_eq!(files.len(), 2);
-    let [of_ask, of_rules] = [&files[0], &files[1]].map(|file| std::fs::read(file).unwrap());
     let (ask_file, rules_file) = match files[0].to_str().unwrap().contains(cast.asks.did()) {
         true => (&files[0], &files[1]),
         false => (&files[1], &files[0]),
     };
-    let _ = (of_ask, of_rules);
 
     // the rules' proof, filed as the ask's
     std::fs::copy(rules_file, ask_file).unwrap();
@@ -229,5 +227,51 @@ async fn a_changed_file_in_the_archive_is_an_error_and_never_a_record() {
     assert!(
         wrong.contains("not a proof of the record it is filed as"),
         "{wrong}"
+    );
+}
+
+#[tokio::test]
+async fn a_record_that_cannot_be_filed_is_taken_back() {
+    let cast = Cast::new(&["standin"]).await;
+    cast.rules(&[("echo", MODE_ALLOW)]).await;
+    let control = &cast.seats[0].control;
+    let rules_before = control.repo().await.list_records("here.geese.rules");
+    // where proofs of the user's records go, something is in the way
+    let archive = cast.folder.path().join("archive");
+    let blocked = [archive.join(cast.asks.did()), archive.join(control.did())];
+    for folder in &blocked {
+        let _ = std::fs::remove_dir_all(folder);
+        std::fs::write(folder, "not a folder").unwrap();
+    }
+
+    let unasked = cast.me.ask(WORDS).await.unwrap_err();
+    let rules = Rules {
+        service: cast.seats[0].desk.did().to_owned(),
+        callers: vec![Caller::of(cast.seats[0].work.did())],
+        tools: Vec::new(),
+        otherwise: MODE_ASK.to_owned(),
+        fresh_for_seconds: None,
+        created_at: geese::clock::now(),
+    };
+    let unruled = cast.me.set_rules("standin", &rules).await.unwrap_err();
+
+    for error in [&unasked, &unruled] {
+        assert!(
+            matches!(error, UserError::Unfiled { undone: true, .. }),
+            "{error}"
+        );
+        assert!(error.to_string().contains("nothing changed"), "{error}");
+    }
+    // no ask stands, and the rules are the ones signed before
+    assert!(
+        cast.asks
+            .repo()
+            .await
+            .list_records("here.geese.ask")
+            .is_empty()
+    );
+    assert_eq!(
+        control.repo().await.list_records("here.geese.rules"),
+        rules_before
     );
 }

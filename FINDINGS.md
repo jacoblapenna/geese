@@ -323,11 +323,18 @@ so checking a proof needs nothing but the file.
 So the question "why did this call happen" is answered from one folder.
 Every other peer can be switched off. The concierge can have deleted
 the call and the user can have taken the ask back: both are still
-there, under the hash they had. The answer does not rest on the user's
-peer being honest either. Hand the folder to someone else and they can
-check each step against the key of the peer that signed it. Reading
-the archive checks every file again, and a file that was swapped for
-another sound proof is refused by name.
+there, under the hash they had. What each step says does not rest on
+the user's peer being honest either. Hand the folder to someone else
+and they can check each step against the key of the peer that signed
+it: the user's peer cannot forge a step or change one. What it can do
+is leave one out, so the folder shows what happened and not that
+nothing else did. Reading the archive checks every file again, and a
+file that was swapped for another sound proof is refused by name.
+
+A record of the user's own is signed and filed together or not at
+all. If the archive will not take the proof, the repo is put back as
+it was and the user is told. For the moment between, the record was
+live.
 
 An agent that calls MCP servers keeps a log. A log is the logger's
 account of what happened. This is each party's own signature on its
@@ -406,16 +413,20 @@ was not to move the secret at all.
 - **Cost.** A second store, and a trail only as complete as what the
   user's peer read. A record written and deleted while it was not
   following was never seen.
-- **A second cost, inside FastATP.** A proof can be made only by the
-  repo's owner (`Repo::prove`). A follower's `RepoMirror` has verified
-  everything a proof needs and cannot cut one. So the archive stands in
+- **A second cost, inside FastATP.** A proof is cut by a `Repo`
+  (`Repo::prove`), which needs no signing key, only the blocks. A
+  follower holds a `RepoMirror`, which has verified everything a proof
+  needs and cannot cut one. So the archive stands in
   front of the mirror, decodes each frame itself, keeps a commit's own
   blocks as the proof of what that commit wrote, builds a throwaway
   copy of a fetched repo only to ask it for proofs, and then verifies
-  each proof again because none of that went through the mirror. It
-  works and the files are small, but the follower checks everything
-  twice and reaches around the type that had the answer. Written up as
-  FastATP todo 0180.
+  each proof again because none of that went through the mirror. A
+  commit that writes many records is kept whole once for each of them,
+  because cutting one record's path out of it takes tree code FastATP
+  does not export. It works and the files are small for the commits
+  Geese's peers make, which write one record each, but the follower
+  checks everything twice and reaches around the type that had the
+  answer. Written up as FastATP todo 0180.
 - **What it says.** The pitch is chain of custody, and a repo alone does
   not keep one over time. FastATP gives the proof, and the application
   does the keeping. Having built it, the split looks right: what to
