@@ -42,6 +42,10 @@ pub const PROTOCOL_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", PROTOCOL_V
 /// message Geese could keep in a record anyway.
 const LINE_MAX: u64 = 8 * 1024 * 1024;
 
+/// The most messages a server may have sent unasked between two
+/// requests. One that sends more than this is not waiting to be asked.
+const UNASKED_MAX: usize = 256;
+
 /// The most pages of tools asked for, against a server whose list never
 /// ends.
 const PAGES_MAX: usize = 1000;
@@ -387,20 +391,40 @@ impl Stdio {
     }
 
     /// Read what the server has already sent unasked, without waiting
-    /// for more.
+    /// for more. A server that never stops sending, or that will not
+    /// take the reply to its own request, is given up on: the pass has a
+    /// budget of messages and of time, and going over either ends the
+    /// conversation.
     async fn catch_up(&mut self) {
-        while !self.broken {
+        if self.broken {
+            return;
+        }
+        let patience = self.patience;
+        let whole = tokio::time::timeout(patience, self.unasked_so_far()).await;
+        self.broken = !whole.unwrap_or(false);
+    }
+
+    /// One pass over what is waiting. False when the conversation cannot
+    /// go on.
+    async fn unasked_so_far(&mut self) -> bool {
+        for _ in 0..UNASKED_MAX {
             // polled once: a message that is already there is taken, and
             // one that is not is not waited for
             let waiting = tokio::time::timeout(Duration::ZERO, self.message()).await;
-            let dealt_with = match waiting {
-                Err(_) => return,
-                Ok(Ok(Some(message))) => self.unasked(&message).await.unwrap_or(false),
-                Ok(Ok(None) | Err(_)) => false,
-            };
-            // stopped, unreadable, or an answer when nothing was asked
-            self.broken = !dealt_with;
+            match waiting {
+                Err(_) => return true,
+                Ok(Ok(Some(message))) => {
+                    if !self.unasked(&message).await.unwrap_or(false) {
+                        // an answer when nothing was asked
+                        return false;
+                    }
+                }
+                // stopped, or unreadable
+                Ok(Ok(None) | Err(_)) => return false,
+            }
         }
+        // still sending after a whole budget of messages
+        false
     }
 
     async fn list(&mut self) -> Result<Vec<Value>, McpError> {

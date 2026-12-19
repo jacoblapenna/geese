@@ -139,8 +139,15 @@ async fn what_a_server_sends_in_the_middle_of_an_answer_is_dealt_with() {
 
     // after its answer it said its tools changed: nothing more is asked
     // of it, and the change is still seen, and told once
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(server.tools_changed().await);
+    let mut changed = false;
+    for _ in 0..500 {
+        changed = server.tools_changed().await;
+        if changed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(changed);
     assert!(!server.tools_changed().await);
     // and the conversation goes on
     let said = server
@@ -342,16 +349,54 @@ async fn a_greeting_answered_without_a_revision_geese_speaks_is_refused() {
 #[tokio::test]
 async fn a_server_that_stops_between_requests_is_found_out_when_asked_what_changed() {
     let greeting = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"sh"}}}"#;
+    let folder = tempfile::tempdir().unwrap();
+    let pid_file = folder.path().join("pid");
+    let script = format!(
+        "echo $$ > {}; read line; echo '{greeting}'; read line",
+        pid_file.display()
+    );
     let mut program = Program::new("sh");
-    program.arguments = vec![
-        "-c".to_owned(),
-        format!("read line; echo '{greeting}'; read line"),
-    ];
+    program.arguments = vec!["-c".to_owned(), script];
     let mut server = Stdio::start(&program).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    let process = std::path::PathBuf::from(format!("/proc/{}/stat", pid.trim()));
 
+    // nothing is asked of it. However long it takes to stop, looking is
+    // what finds out, and the next request is refused without being sent
+    let exited = || {
+        // gone, or waiting to be reaped
+        std::fs::read_to_string(&process).map_or(true, |stat| stat.contains(") Z "))
+    };
+    for _ in 0..500 {
+        if exited() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(exited(), "the script never exited");
     assert!(!server.tools_changed().await);
+    assert!(matches!(
+        server.tools().await.unwrap_err(),
+        McpError::Broken
+    ));
+}
 
+#[tokio::test]
+async fn a_server_that_never_stops_talking_is_given_up_on() {
+    // it greets, then sends notifications for as long as it runs
+    let greeting = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"sh"}}}"#;
+    let noise = r#"{"jsonrpc":"2.0","method":"notifications/message","params":{}}"#;
+    let script = format!("read line; echo '{greeting}'; read line; yes '{noise}'");
+    let mut program = Program::new("sh");
+    program.arguments = vec!["-c".to_owned(), script];
+    program.patience = Duration::from_secs(5);
+    let mut server = Stdio::start(&program).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // it answers, and does not read for ever
+    let asked = tokio::time::timeout(Duration::from_secs(10), server.tools_changed()).await;
+
+    assert_eq!(asked, Ok(false));
     assert!(matches!(
         server.tools().await.unwrap_err(),
         McpError::Broken
