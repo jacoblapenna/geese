@@ -261,3 +261,23 @@ check holds every copy to its original.
   peer acts on a record that passed only the first. Nothing to change in
   FastATP: a schema language that could say all of this would no longer
   be atproto's.
+
+### 9. A list of DIDs wrapped in objects
+
+**Built** (`Caller` in `geese::rules`).
+
+- **What.** The rules name the repos whose calls a service may honour.
+  That is a list of DIDs, and it is written as a list of one-field
+  objects (`[{"repo": "did:key:..."}]`), each holding one DID.
+- **Whose limit.** FastATP's Rust derive. A lexicon can say what the
+  items of an array are, but the derive cannot: a format on a
+  `Vec<String>` does not compile. FastATP's own syntax checks are not
+  public in the `fastatp` crate either, so the application cannot run
+  the DID check itself without copying it.
+- **Cost.** A wire shape with a wrapper nobody asked for, fixed from the
+  first record written.
+- **What it says.** A small gap, and squarely in FastATP: Python's
+  `list[Did]` says this in one line. The fix is on-philosophy (the
+  derive covering more of the Lexicon language it already implements)
+  and is written up for FastATP as a todo. Until then the wrapper is
+  the honest form, because a list the lexicon cannot check is worse.

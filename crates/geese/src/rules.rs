@@ -30,6 +30,7 @@
 
 use std::collections::HashSet;
 
+use fastatp::cid::Cid;
 use fastatp::lexicon::{Lexicon, LexiconObject};
 
 use crate::records::{Call, Record, Ref};
@@ -55,6 +56,22 @@ pub struct ToolRule {
     pub mode: String,
 }
 
+/// A repo whose calls a service may honour.
+#[derive(LexiconObject, Debug, Clone, PartialEq, Eq)]
+pub struct Caller {
+    /// The repo's DID.
+    #[lexicon(format = "did")]
+    pub repo: String,
+}
+
+impl Caller {
+    /// The caller that is this repo.
+    #[must_use]
+    pub fn of(repo: impl Into<String>) -> Caller {
+        Caller { repo: repo.into() }
+    }
+}
+
 /// The user, in the repo they keep for one service: what that service may
 /// do, and for whom.
 ///
@@ -68,7 +85,7 @@ pub struct Rules {
     #[lexicon(format = "did")]
     pub service: String,
     /// The repos whose calls the service may honour.
-    pub callers: Vec<String>,
+    pub callers: Vec<Caller>,
     /// What each named tool needs.
     pub tools: Vec<ToolRule>,
     /// What a tool not named above needs: `ask` or `block`. Never `allow`.
@@ -86,10 +103,19 @@ pub struct Rules {
 
 impl Rules {
     /// What the tool of this name needs: `allow`, `ask` or `block`.
+    ///
+    /// It never answers `allow` for a tool the rules do not name, and it
+    /// answers `block` for a mode it does not know, whatever the record
+    /// says: rules that skipped [`Record::check`] still cannot open a door.
     #[must_use]
-    pub fn mode(&self, tool: &str) -> &str {
+    pub fn mode(&self, tool: &str) -> &'static str {
         let named = self.tools.iter().find(|rule| rule.name == tool);
-        named.map_or(self.otherwise.as_str(), |rule| rule.mode.as_str())
+        match named.map(|rule| rule.mode.as_str()) {
+            Some(MODE_ALLOW) => MODE_ALLOW,
+            Some(MODE_ASK) => MODE_ASK,
+            None if self.otherwise == MODE_ASK => MODE_ASK,
+            _ => MODE_BLOCK,
+        }
     }
 }
 
@@ -116,11 +142,8 @@ impl Record for Rules {
         }
         let mut callers = HashSet::new();
         for caller in &self.callers {
-            if !caller.starts_with("did:") {
-                return Err(format!("the caller {caller:?} is not a DID"));
-            }
-            if !callers.insert(caller.as_str()) {
-                return Err(format!("the caller {caller} is named twice"));
+            if !callers.insert(caller.repo.as_str()) {
+                return Err(format!("the caller {} is named twice", caller.repo));
             }
         }
         Ok(())
@@ -129,8 +152,9 @@ impl Record for Rules {
 
 /// The user, in the repo they keep for one service: yes or no to one call.
 ///
-/// It is kept under the call's own hash ([`Approval::key`]), so there is
-/// one answer to a call and a service peer finds it without searching.
+/// It is kept under a key made from the call's address and hash
+/// ([`Approval::key`]), so there is one answer to a call and a service
+/// peer finds it without searching.
 #[derive(Lexicon, Debug, Clone, PartialEq, Eq)]
 #[lexicon(nsid = "here.geese.approval", key = "any")]
 pub struct Approval {
@@ -144,10 +168,13 @@ pub struct Approval {
 }
 
 impl Approval {
-    /// The record key the answer to this call is kept under.
+    /// The record key the answer to this call is kept under: a hash of
+    /// the call's address and its own hash together. Two calls with the
+    /// same bytes in two places are two calls, and get two answers.
     #[must_use]
-    pub fn key(call: &Ref) -> &str {
-        &call.cid
+    pub fn key(call: &Ref) -> String {
+        let named = format!("{}\n{}", call.uri, call.cid);
+        Cid::from_raw(named.as_bytes()).to_string()
     }
 }
 
@@ -338,7 +365,11 @@ pub fn decide(asked: Asked<'_>, standing: Standing<'_>) -> Decision {
     if rules.service != asked.service {
         return Decision::Refuse(Reason::OtherService);
     }
-    if !rules.callers.iter().any(|did| did == asked.named.did()) {
+    if !rules
+        .callers
+        .iter()
+        .any(|caller| caller.repo == asked.named.did())
+    {
         return Decision::Refuse(Reason::Caller);
     }
     // the tool the model was shown and the user is asked about is the one
@@ -364,7 +395,7 @@ pub fn decide(asked: Asked<'_>, standing: Standing<'_>) -> Decision {
                 Some(_) => {}
             }
         }
-        // `block`, and anything this code does not know: no
+        // `block`: no
         _ => return Decision::Refuse(Reason::Blocked),
     }
     // last, so an approval the user has just signed counts as being seen

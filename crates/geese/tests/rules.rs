@@ -8,8 +8,8 @@
 use fastatp::lexicon::Lexicon;
 use geese::records::{Call, InferenceResult, Record, Ref, Tool};
 use geese::rules::{
-    Approval, Asked, Decision, MODE_ALLOW, MODE_ASK, MODE_BLOCK, RULES_KEY, Reason, Refusal, Rules,
-    Standing, ToolRule, decide,
+    Approval, Asked, Caller, Decision, MODE_ALLOW, MODE_ASK, MODE_BLOCK, RULES_KEY, Reason,
+    Refusal, Rules, Standing, ToolRule, decide,
 };
 
 const WHEN: &str = "2026-12-18T09:30:00.000Z";
@@ -54,7 +54,7 @@ fn rule(name: &str, mode: &str) -> ToolRule {
 fn rules() -> Rules {
     Rules {
         service: SERVICE.to_owned(),
-        callers: vec![CONCIERGE.to_owned()],
+        callers: vec![Caller::of(CONCIERGE)],
         tools: vec![
             rule("read", MODE_ALLOW),
             rule("send", MODE_ASK),
@@ -160,9 +160,17 @@ fn a_mode_this_code_does_not_know_is_a_no() {
         decided("read", Some(&rules), None),
         Decision::Refuse(Reason::Blocked)
     );
-    // `otherwise: allow` is refused when the record is read; if it got
-    // this far it would let a tool nobody named run
+    // `otherwise: allow` is refused when the record is read, and if rules
+    // that skipped that check got this far, a tool nobody named still
+    // would not run
     assert!(rules.record().is_err());
+    assert_eq!(rules.mode("new_tool"), MODE_BLOCK);
+    assert_eq!(
+        decided("new_tool", Some(&rules), Some(&approval(true))),
+        Decision::Refuse(Reason::Blocked)
+    );
+    rules.otherwise = "whatever".to_owned();
+    assert_eq!(rules.mode("new_tool"), MODE_BLOCK);
 }
 
 #[test]
@@ -197,7 +205,7 @@ fn rules_for_another_service_are_not_this_ones() {
 #[test]
 fn a_caller_the_rules_do_not_name_is_refused() {
     let mut rules = rules();
-    rules.callers = vec![STRANGER.to_owned()];
+    rules.callers = vec![Caller::of(STRANGER)];
 
     assert_eq!(
         decided("read", Some(&rules), Some(&approval(true))),
@@ -393,14 +401,16 @@ fn rules_that_could_let_an_unnamed_tool_run_are_not_rules() {
 
 #[test]
 fn callers_and_the_service_are_dids() {
-    let mut nameless = rules();
-    nameless.callers = vec!["the concierge".to_owned()];
     let mut twice = rules();
-    twice.callers.push(CONCIERGE.to_owned());
+    twice.callers.push(Caller::of(CONCIERGE));
     let mut unaddressed = rules();
     unaddressed.service = "fetch".to_owned();
 
-    assert!(refused(&nameless).ends_with(r#"the caller "the concierge" is not a DID"#));
+    for not_a_did in ["the concierge", "did:", "did:key", "did::x", ""] {
+        let mut nameless = rules();
+        nameless.callers = vec![Caller::of(not_a_did)];
+        assert!(nameless.record().is_err(), "{not_a_did:?}");
+    }
     assert!(refused(&twice).ends_with("is named twice"));
     assert!(unaddressed.record().is_err());
 }
@@ -412,7 +422,17 @@ fn an_approval_answers_one_call_and_is_kept_under_its_hash() {
     misnamed.call = named(SERVICE, Tool::NSID, "read", TOOL_CID);
 
     assert_eq!(Approval::read(&yes.record().unwrap()).unwrap(), yes);
-    assert_eq!(Approval::key(&yes.call), CALL_CID);
+    // one key per call: the same bytes at another address are another call
+    let mut elsewhere = yes.call.clone();
+    elsewhere.uri = format!("at://{STRANGER}/here.geese.call/c1");
+    let mut changed = yes.call.clone();
+    changed.cid = OTHER_CID.to_owned();
+    let key = Approval::key(&yes.call);
+    assert_eq!(key, Approval::key(&call_ref()));
+    assert_ne!(key, Approval::key(&elsewhere));
+    assert_ne!(key, Approval::key(&changed));
+    // and it is a record key a repo takes
+    assert!(key.len() < 100 && key.chars().all(|c| c.is_ascii_alphanumeric()));
     assert_eq!(Approval::lexicon_json()["defs"]["main"]["key"], "any");
     assert!(refused(&misnamed).contains("`call` must name a here.geese.call"));
 }
