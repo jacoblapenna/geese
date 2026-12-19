@@ -12,160 +12,27 @@
     reason = "a test fails by panicking"
 )]
 
-use std::net::IpAddr;
+mod common;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use common::{Wire, reader};
 use fastatp::BoxFuture;
-use fastatp::authz::{MemoryWireGuard, WireGuardInterface, overlay_address};
+use fastatp::authz::MemoryWireGuard;
 use fastatp::crypto::{SIGNING_ALGORITHM, Signer};
 use fastatp::dagcbor::Value;
-use fastatp::server::{
-    FIREHOSE_PATH, GET_REPO_PATH, PeerServer, RepoHandle, Request, SEQ_HEADER, Subscription,
-};
+use fastatp::repo::Repo;
+use fastatp::server::RepoHandle;
 use fastatp::source::{Checkpoint, FrameSource, SourceError};
+use fastatp::storage::Storage;
 use geese::host::{Host, Reader};
 use geese::watch::{Following, Pace, Watch, WatchError};
 
 const NOTE: &str = "com.example.note";
-
-/// What a test can do to the wire.
-#[derive(Debug, Default)]
-struct Faults {
-    /// Frames to lose before delivering one.
-    lose: AtomicUsize,
-    /// Frames to deliver as bytes that are no frame at all.
-    spoil: AtomicUsize,
-    /// Streams to end early, as a producer closing would.
-    end: AtomicUsize,
-    /// Whether the stream has gone silent: open, and carrying nothing.
-    silent: std::sync::atomic::AtomicBool,
-    /// Whether a fetch gets no answer at all.
-    unanswered: std::sync::atomic::AtomicBool,
-    /// Fetches to answer with an older copy, kept in `old`.
-    stale: AtomicUsize,
-    old: std::sync::Mutex<Option<Checkpoint>>,
-    /// How many times the whole repo was fetched.
-    fetches: AtomicUsize,
-}
-
-fn take(count: &AtomicUsize) -> bool {
-    count
-        .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-            left.checked_sub(1)
-        })
-        .is_ok()
-}
-
-/// One peer's reading of a repo on `server`, through the tunnel of `key`.
-struct Wire {
-    server: PeerServer,
-    from: IpAddr,
-    did: String,
-    cursor: Option<i64>,
-    stream: Option<Subscription>,
-    faults: Arc<Faults>,
-}
-
-impl Wire {
-    fn new(host: &Host, key: &str, did: &str) -> (Wire, Arc<Faults>) {
-        let faults = Arc::new(Faults::default());
-        let wire = Wire {
-            server: host.server().clone(),
-            from: IpAddr::V6(overlay_address(key).unwrap()),
-            did: did.to_owned(),
-            cursor: None,
-            stream: None,
-            faults: faults.clone(),
-        };
-        (wire, faults)
-    }
-}
-
-impl FrameSource for Wire {
-    fn open(&mut self) -> BoxFuture<'_, Result<(), SourceError>> {
-        Box::pin(async move {
-            let mut request = Request::get(FIREHOSE_PATH)
-                .with_query("did", &self.did)
-                .with_remote(self.from);
-            if let Some(cursor) = self.cursor {
-                request = request.with_query("cursor", cursor.to_string());
-            }
-            self.stream = Some(self.server.subscribe(&request).await);
-            Ok(())
-        })
-    }
-
-    fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, SourceError>> {
-        Box::pin(async move {
-            loop {
-                let Some(stream) = self.stream.as_mut() else {
-                    return Ok(None);
-                };
-                if take(&self.faults.end) {
-                    self.stream = None;
-                    return Ok(None);
-                }
-                if self.faults.silent.load(Ordering::SeqCst) {
-                    std::future::pending::<()>().await;
-                }
-                let Some(frame) = stream.next().await else {
-                    return Ok(None);
-                };
-                if take(&self.faults.lose) {
-                    continue;
-                }
-                if take(&self.faults.spoil) {
-                    return Ok(Some(b"not a frame".to_vec()));
-                }
-                return Ok(Some(frame));
-            }
-        })
-    }
-
-    fn advance(&mut self, cursor: i64) {
-        self.cursor = Some(cursor);
-    }
-
-    fn checkpoint<'a>(
-        &'a mut self,
-        did: &'a str,
-    ) -> BoxFuture<'a, Result<Option<Checkpoint>, SourceError>> {
-        Box::pin(async move {
-            self.faults.fetches.fetch_add(1, Ordering::SeqCst);
-            if self.faults.unanswered.load(Ordering::SeqCst) {
-                std::future::pending::<()>().await;
-            }
-            let request = Request::get(GET_REPO_PATH)
-                .with_query("did", did)
-                .with_remote(self.from);
-            let answer = self.server.handle(request).await;
-            if answer.status != 200 {
-                return Err(SourceError::Checkpoint {
-                    url: GET_REPO_PATH.to_owned(),
-                    reason: format!("status {}", answer.status),
-                });
-            }
-            let seq = answer.header(SEQ_HEADER).unwrap().parse().unwrap();
-            let fresh = Checkpoint::new(answer.body).at(seq);
-            let mut old = self.faults.old.lock().unwrap();
-            if take(&self.faults.stale) {
-                return Ok(old.clone());
-            }
-            old.get_or_insert_with(|| fresh.clone());
-            Ok(Some(fresh))
-        })
-    }
-
-    fn close(&mut self) -> BoxFuture<'_, ()> {
-        Box::pin(async move {
-            self.stream = None;
-        })
-    }
-}
 
 fn quick() -> Pace {
     Pace {
@@ -174,13 +41,6 @@ fn quick() -> Pace {
         // long enough that no test meets either by accident
         check: Duration::from_secs(30),
         patience: Duration::from_secs(30),
-    }
-}
-
-fn reader() -> Reader {
-    Reader {
-        did: Signer::generate(SIGNING_ALGORITHM).did_key(),
-        wg_public_key: MemoryWireGuard::new().public_key().unwrap(),
     }
 }
 
@@ -547,6 +407,125 @@ async fn a_place_that_cannot_be_saved_is_trouble_and_the_watch_goes_on() {
         .await
         .unwrap();
     assert_eq!(notes(&watch).await, ["a=seen"]);
+}
+
+/// Wait until the frozen copy kept in `folder` is the repo as `desk`
+/// has it now.
+async fn frozen_as(folder: &Path, desk: &RepoHandle) {
+    let rev = desk.repo().await.rev().to_owned();
+    let saved = async {
+        loop {
+            let storage = Storage::sqlite(folder).unwrap();
+            if let Ok(copy) = Repo::open(desk.did(), None, storage).await {
+                // it is a repo this peer has no pen for
+                assert!(copy.frozen());
+                if copy.rev() == rev {
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(10), saved)
+        .await
+        .is_err()
+    {
+        panic!("the copy in {} never reached {rev}", folder.display());
+    }
+}
+
+#[tokio::test]
+async fn a_frozen_copy_is_held_again_with_the_producer_out_of_reach() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    note(&desk, "a", "there at the start").await;
+    let kept = folder.path().join("kept");
+    let (wire, faults) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let watch = Watch::start_frozen(desk.did(), wire, &kept, quick()).unwrap();
+    holds(&watch, &["a=there at the start"]).await;
+    frozen_as(&kept, &desk).await;
+    let before = faults.fetches.load(Ordering::SeqCst);
+
+    // a change that comes down the stream is saved too, from the whole
+    // repo
+    note(&desk, "b", "came later").await;
+    holds(&watch, &["a=there at the start", "b=came later"]).await;
+    frozen_as(&kept, &desk).await;
+    assert!(faults.fetches.load(Ordering::SeqCst) > before);
+    drop(watch);
+
+    // started again, and the producer answers nothing
+    let (wire, faults) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    faults.unanswered.store(true, Ordering::SeqCst);
+    let watch = Watch::start_frozen(desk.did(), wire, &kept, quick()).unwrap();
+
+    holds(&watch, &["a=there at the start", "b=came later"]).await;
+    let held = watch.following().held.unwrap();
+    assert_eq!(held.rev, desk.repo().await.rev());
+}
+
+#[tokio::test]
+async fn a_frozen_copy_older_than_the_place_kept_is_not_held() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    note(&desk, "a", "allowed").await;
+    let kept = folder.path().join("kept");
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let watch = Watch::start_frozen(desk.did(), wire, &kept, quick()).unwrap();
+    holds(&watch, &["a=allowed"]).await;
+    frozen_as(&kept, &desk).await;
+    drop(watch);
+    // the gap a crash can leave: a later state was verified and its
+    // place kept, and the copy was not yet saved
+    desk.delete_record(NOTE, "a").await.unwrap();
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let place = Some(kept.join("place"));
+    let watch = Watch::start(desk.did(), wire, place, quick()).unwrap();
+    holds(&watch, &[]).await;
+    drop(watch);
+
+    let (wire, faults) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    faults.unanswered.store(true, Ordering::SeqCst);
+    let watch = Watch::start_frozen(desk.did(), wire, &kept, quick()).unwrap();
+
+    // the older copy, in which the record was still there, is refused
+    let following = troubled(&watch, "was not taken").await;
+    assert_eq!(following.held, None);
+    assert!(notes(&watch).await.is_empty());
+    drop(watch);
+
+    // and the trouble is over once the producer is reached
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let watch = Watch::start_frozen(desk.did(), wire, &kept, quick()).unwrap();
+    holds(&watch, &[]).await;
+    frozen_as(&kept, &desk).await;
+}
+
+#[tokio::test]
+async fn a_folder_that_cannot_keep_a_copy_stops_the_watch_from_starting() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    let in_the_way = folder.path().join("kept");
+    std::fs::write(&in_the_way, "a file").unwrap();
+
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let refused = Watch::start_frozen(desk.did(), wire, &in_the_way, quick()).unwrap_err();
+    assert!(matches!(&refused, WatchError::Copy { path, .. } if *path == in_the_way));
+    assert!(refused.to_string().contains("cannot be opened"));
+
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let kept = folder.path().join("elsewhere");
+    let refused = Watch::start_frozen("did:web:example.com", wire, &kept, quick()).unwrap_err();
+    assert!(matches!(refused, WatchError::NotAKey(_)));
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let unkeepable = Pace {
+        check: Duration::ZERO,
+        ..quick()
+    };
+    let refused = Watch::start_frozen(desk.did(), wire, &kept, unkeepable).unwrap_err();
+    assert!(matches!(refused, WatchError::Pace(_)));
+    // and nothing was made on disk for a watch that did not start
+    assert!(!kept.exists());
 }
 
 #[tokio::test]

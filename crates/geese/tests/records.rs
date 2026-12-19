@@ -126,12 +126,26 @@ fn every_type_has_a_lexicon_anyone_can_check_a_record_against() {
         assert_eq!(doc["defs"]["main"]["type"], "record");
         assert!(doc["defs"]["main"]["description"].is_string(), "{nsid}");
     }
-    // a tool is kept under its own name; everything else under a TID
+    // a tool is kept under a key made from its name and a result under
+    // one made from its call; everything else under a TID
     assert_eq!(docs[1]["defs"]["main"]["key"], "any");
+    assert_eq!(docs[5]["defs"]["main"]["key"], "any");
     for (at, doc) in docs.iter().enumerate() {
-        if at != 1 {
+        if at != 1 && at != 5 {
             assert_eq!(doc["defs"]["main"]["key"], "tid", "{}", RECORDS[at]);
         }
+    }
+}
+
+#[test]
+fn a_tool_of_any_name_has_a_key_a_repo_takes() {
+    let plain = Tool::key("echo");
+    let awkward = Tool::key("files/read all: now!");
+
+    assert_ne!(plain, awkward);
+    assert_eq!(plain, Tool::key("echo"));
+    for key in [plain, awkward] {
+        assert!(key.len() < 100 && key.chars().all(|c| c.is_ascii_alphanumeric()));
     }
 }
 

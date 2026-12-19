@@ -34,6 +34,14 @@
 //!   says so as trouble: deleting the file is how its operator says the
 //!   older repo is the one to follow.
 //!
+//! - **It can keep the copy.** A watch started with
+//!   [`Watch::start_frozen`] also keeps the whole repo on its own disk,
+//!   as a frozen repo: one this peer has no pen for, which takes only
+//!   what verifies under the owner's key. Started again, it holds that
+//!   copy before it has reached the producer, and goes on holding it
+//!   while it cannot. This is how a service peer still has its user's
+//!   rules after a restart with the user's peer out of reach.
+//!
 //! A watch opens no socket. It reads from a
 //! [`FrameSource`], which is what knows how
 //! to reach the producer.
@@ -43,9 +51,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fastatp::cid::Cid;
+use fastatp::crypto::{AnyPublicKey, decode_did_key};
 use fastatp::mirror::{FollowStatus, RepoMirror};
+use fastatp::repo::{Import, Repo, RepoError};
 use fastatp::resolver::KeyResolver;
 use fastatp::source::FrameSource;
+use fastatp::storage::Storage;
 use thiserror::Error;
 
 use crate::identity;
@@ -78,7 +89,18 @@ pub enum WatchError {
         /// What is wrong with it.
         reason: String,
     },
+    /// The folder a frozen copy is kept in cannot be used.
+    #[error("the copy kept in {path} cannot be opened: {reason}")]
+    Copy {
+        /// The folder.
+        path: PathBuf,
+        /// What is wrong with it.
+        reason: String,
+    },
 }
+
+/// The file, in the folder of a frozen copy, that keeps the watch's place.
+const PLACE: &str = "place";
 
 /// How long a watch waits before it tries again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +121,17 @@ pub struct Pace {
     /// the stream opening. It has to cover fetching the largest repo
     /// watched over the slowest link. Never zero.
     pub patience: Duration,
+}
+
+impl Pace {
+    /// Hold the pace to what a watch can keep.
+    fn checked(self) -> Result<(), WatchError> {
+        let unpaused = self.first.is_zero() || self.check.is_zero() || self.patience.is_zero();
+        if unpaused || self.first > self.most {
+            return Err(WatchError::Pace(self));
+        }
+        Ok(())
+    }
 }
 
 impl Default for Pace {
@@ -149,13 +182,67 @@ impl Watch {
         keep: Option<PathBuf>,
         pace: Pace,
     ) -> Result<Watch, WatchError> {
+        Watch::begin(did, Box::new(source), keep, None, pace)
+    }
+
+    /// Watch the repo of `did` and keep the whole of it in `folder`, as
+    /// a frozen repo: the copy this peer decides from when it cannot
+    /// reach the owner.
+    ///
+    /// Started again on the same folder, the watch holds the copy kept
+    /// there at once, before it has reached the producer, and takes
+    /// nothing older. The folder is made if it is missing, for its owner
+    /// alone.
+    ///
+    /// The copy on disk is saved from the producer's whole repo, so
+    /// every change that arrives is followed by a fetch of it. That
+    /// suits a repo that changes at a person's pace, such as the rules a
+    /// user keeps for a service. What the watch holds is always the
+    /// newest state it verified; the copy on disk is at most one fetch
+    /// behind, and a watch started again in that gap holds nothing until
+    /// it reaches the producer, never the older copy.
+    ///
+    /// # Errors
+    ///
+    /// As [`start`](Self::start), and when the folder cannot be made or
+    /// opened.
+    pub fn start_frozen(
+        did: &str,
+        source: impl FrameSource + 'static,
+        folder: &Path,
+        pace: Pace,
+    ) -> Result<Watch, WatchError> {
+        let unusable = |reason: String| WatchError::Copy {
+            path: folder.to_owned(),
+            reason,
+        };
+        let key = decode_did_key(did).map_err(|_| WatchError::NotAKey(did.to_owned()))?;
+        // before anything is made on disk for a watch that will not start
+        pace.checked()?;
+        identity::create_private(folder).map_err(|error| unusable(error.to_string()))?;
+        let storage = Storage::sqlite(folder).map_err(|error| unusable(error.to_string()))?;
+        let copy = Frozen {
+            folder: folder.to_owned(),
+            storage,
+            key,
+            repo: None,
+            thawed: false,
+        };
+        let keep = Some(folder.join(PLACE));
+        Watch::begin(did, Box::new(source), keep, Some(copy), pace)
+    }
+
+    fn begin(
+        did: &str,
+        source: Box<dyn FrameSource>,
+        keep: Option<PathBuf>,
+        copy: Option<Frozen>,
+        pace: Pace,
+    ) -> Result<Watch, WatchError> {
         if !identity::is_key(did) {
             return Err(WatchError::NotAKey(did.to_owned()));
         }
-        let unpaused = pace.first.is_zero() || pace.check.is_zero() || pace.patience.is_zero();
-        if unpaused || pace.first > pace.most {
-            return Err(WatchError::Pace(pace));
-        }
+        pace.checked()?;
         let mut mirror = RepoMirror::new(did, KeyResolver);
         if let Some(path) = &keep
             && let Some(floor) = kept(path)?
@@ -166,12 +253,14 @@ impl Watch {
         let (say, seen) = watch::channel(Following::default());
         let run = Run {
             did: did.to_owned(),
-            source: Box::new(source),
+            source,
             mirror: mirror.clone(),
             say,
             keep,
             kept: None,
             unkept: None,
+            copy,
+            uncopied: None,
         };
         Ok(Watch {
             did: did.to_owned(),
@@ -213,6 +302,8 @@ impl Drop for Watch {
 enum Ended {
     /// Nothing came for long enough that it is time to ask again.
     Quiet,
+    /// A change came, and the copy on disk is saved from the whole repo.
+    Changed,
     /// Something went wrong after frames were taken in.
     Progressed(String),
     /// Something went wrong and nothing was taken in.
@@ -241,11 +332,30 @@ struct Run {
     kept: Option<(String, Cid)>,
     /// Why the place could not be saved, while it cannot.
     unkept: Option<String>,
+    /// The copy kept on disk, when one is.
+    copy: Option<Frozen>,
+    /// Why the copy could not be read or saved, while it cannot.
+    uncopied: Option<String>,
+}
+
+/// The whole repo kept on this peer's disk, with no pen for it.
+struct Frozen {
+    folder: PathBuf,
+    storage: Storage,
+    /// The owner's key, which every state saved has to verify under.
+    key: AnyPublicKey,
+    /// The repo, once there is one in the folder.
+    repo: Option<Repo>,
+    /// Whether what the folder held at the start was read and taken. A
+    /// copy that was not is replaced by the next state verified,
+    /// whatever rev it claims for itself.
+    thawed: bool,
 }
 
 impl Run {
     async fn forever(mut self, pace: Pace) {
         let mut wait = pace.first;
+        self.thaw().await;
         loop {
             let ended = match self.catch_up(pace.patience).await {
                 Ok(()) => self.stream(pace.check).await,
@@ -253,7 +363,7 @@ impl Run {
             };
             match ended {
                 // nothing is wrong: it is time to look again
-                Ended::Quiet => wait = pace.first,
+                Ended::Quiet | Ended::Changed => wait = pace.first,
                 Ended::Progressed(why) => {
                     self.tell(Some(why)).await;
                     wait = pace.first;
@@ -291,6 +401,7 @@ impl Run {
                 .map_err(|error| error.to_string())?;
             mirror.resume_from(seq);
         }
+        self.freeze(&fetched.car).await;
         self.source.advance(seq);
         within(patience, self.source.open(), "its stream")
             .await?
@@ -315,8 +426,9 @@ impl Run {
                 Ok(Ok(None)) => return ended("the peer ended its stream".to_owned(), frames),
                 Ok(Err(error)) => return ended(error.to_string(), frames),
             };
-            {
+            let changed = {
                 let mut mirror = self.mirror.write().await;
+                let before = mirror.rev().map(str::to_owned);
                 if let Err(error) = mirror.handle_frame(&frame).await {
                     return ended(error.to_string(), frames);
                 }
@@ -327,10 +439,82 @@ impl Run {
                 if let Some(seq) = mirror.seq() {
                     self.source.advance(seq);
                 }
-            }
+                mirror.rev() != before.as_deref()
+            };
             frames += 1;
             self.tell(None).await;
+            if changed && self.copy.is_some() {
+                return Ended::Changed;
+            }
         }
+    }
+
+    /// Hold the copy kept on disk, if there is one, before the producer
+    /// has been reached. It is verified against the owner's key again,
+    /// and refused if it is older than the place kept.
+    async fn thaw(&mut self) {
+        let Some(copy) = self.copy.as_mut() else {
+            return;
+        };
+        let folder = copy.folder.display();
+        match Repo::open(&self.did, None, copy.storage.clone()).await {
+            // nothing was kept yet
+            Err(RepoError::NoHead(_)) => {}
+            Err(error) => {
+                self.uncopied = Some(format!("the copy kept in {folder} cannot be read: {error}"));
+            }
+            Ok(repo) => {
+                let taken = match repo.export_car() {
+                    Ok(car) => {
+                        let mut mirror = self.mirror.write().await;
+                        let taken = mirror.load_checkpoint(&car).await;
+                        taken.map_err(|error| error.to_string())
+                    }
+                    Err(error) => Err(error.to_string()),
+                };
+                copy.thawed = taken.is_ok();
+                if let Err(why) = taken {
+                    self.uncopied = Some(format!("the copy kept in {folder} was not taken: {why}"));
+                }
+                copy.repo = Some(repo);
+            }
+        }
+        self.tell(None).await;
+    }
+
+    /// Save the state just verified, given as the producer's whole repo,
+    /// as the copy on disk.
+    async fn freeze(&mut self, car: &[u8]) {
+        let Some(copy) = self.copy.as_mut() else {
+            return;
+        };
+        let saved = match copy.repo.as_mut() {
+            None => {
+                let made = Repo::from_car(&self.did, car, &copy.key, copy.storage.clone()).await;
+                made.map(|repo| copy.repo = Some(repo))
+            }
+            Some(repo) => {
+                let held = repo.rev().to_owned();
+                // a copy the watch could not take is not one to hold
+                // the next to: the state to save was verified against
+                // the place kept, and replaces it
+                let import = Import {
+                    verify_key: Some(&copy.key),
+                    newer_than: copy.thawed.then_some(held.as_str()),
+                    ..Import::default()
+                };
+                match repo.import_car(car, import).await {
+                    // the copy on disk is this state already
+                    Err(RepoError::StaleCheckpoint { rev, .. }) if rev == held => Ok(()),
+                    saved => saved,
+                }
+            }
+        };
+        copy.thawed |= saved.is_ok();
+        self.uncopied = saved.err().map(|error| {
+            let folder = copy.folder.display();
+            format!("the copy could not be saved in {folder}: {error}")
+        });
     }
 
     /// Save the place and say how the watch is going.
@@ -352,7 +536,9 @@ impl Run {
                 }
             }
         }
-        let trouble = trouble.or_else(|| self.unkept.clone());
+        let trouble = trouble
+            .or_else(|| self.unkept.clone())
+            .or_else(|| self.uncopied.clone());
         self.say.send_if_modified(|following| {
             let next = Following { held, trouble };
             let changed = *following != next;

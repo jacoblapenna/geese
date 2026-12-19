@@ -13,6 +13,11 @@
 //! | [`Call`] | one tool call the concierge makes | the concierge's |
 //! | [`ToolResult`] | what the service answered | that service peer's |
 //!
+//! The records a user signs to say what a service may do, and the
+//! refusal a service peer writes for a call with no result, are in
+//! [`crate::rules`]. A service peer's own status is in
+//! [`crate::service`].
+//!
 //! A call names the proposal that led to it, the proposal names the request
 //! it answers, and the request names the user's ask. [`crate::custody`]
 //! walks that chain back.
@@ -211,6 +216,18 @@ impl Ref {
         self.parts().nth(2).unwrap_or_default()
     }
 
+    /// A record key made from this ref: a hash of the address and the
+    /// record's own hash together. Whatever answers one exact record is
+    /// kept under it (the user's approval of a call, the service's
+    /// result), so there is one answer and it is found without
+    /// searching. The same bytes at two addresses are two records, and
+    /// get two keys.
+    #[must_use]
+    pub fn key(&self) -> String {
+        let named = format!("{}\n{}", self.uri, self.cid);
+        Cid::from_raw(named.as_bytes()).to_string()
+    }
+
     /// Hold this ref to naming a record of type `R`. `what` names the
     /// field in the refusal.
     fn names<R: Lexicon>(&self, what: &str) -> Result<(), String> {
@@ -274,6 +291,14 @@ pub struct Tool {
 }
 
 impl Tool {
+    /// The record key a tool of this name is kept under: a hash of the
+    /// name. A service may name a tool with characters a record key
+    /// cannot hold, and one rule for every name is simpler than two.
+    #[must_use]
+    pub fn key(name: &str) -> String {
+        Cid::from_raw(name.as_bytes()).to_string()
+    }
+
     /// What the service says the tool does, if it says.
     #[must_use]
     pub fn description(&self) -> Option<String> {
@@ -510,8 +535,11 @@ impl Record for Call {
 /// unchanged. A tool that failed is a result too, so every call ends in a
 /// record; `is_error` is lifted out of the answer so a reader need not
 /// parse it.
+///
+/// It is kept under the key of the call it answers ([`Ref::key`]), so a
+/// call has one answer and a second run cannot add another.
 #[derive(Lexicon, Debug, Clone, PartialEq, Eq)]
-#[lexicon(nsid = "here.geese.result")]
+#[lexicon(nsid = "here.geese.result", key = "any")]
 pub struct ToolResult {
     /// The call this answers.
     pub call: Ref,
