@@ -359,6 +359,39 @@ impl Concierge {
         }
     }
 
+    /// Write a record and file the proof of it, or leave the repo as it
+    /// was. A record that is not in the trail does not stand: a peer
+    /// that read it in the moment between may have acted on it, and
+    /// nothing later would file it.
+    async fn write(
+        &self,
+        desk: &RepoHandle,
+        nsid: &str,
+        rkey: &str,
+        record: Value,
+    ) -> Result<(), ConciergeError> {
+        let before = match &self.archive {
+            Some(_) => desk.repo().await.get_record(nsid, rkey)?,
+            None => None,
+        };
+        desk.put_record(nsid, rkey, record).await?;
+        let Err(unfiled) = self.file(desk, nsid, rkey).await else {
+            return Ok(());
+        };
+        let undone = match before {
+            Some(before) => desk.put_record(nsid, rkey, before).await.map(|_| ()),
+            None => desk.delete_record(nsid, rkey).await.map(|_| ()),
+        };
+        if let Err(error) = undone {
+            // the caller has to know the record still stands
+            return Err(ConciergeError::Unfiled(format!(
+                "at://{}/{nsid}/{rkey}, which could not be taken back either ({error}), after: {unfiled}",
+                desk.did()
+            )));
+        }
+        Err(unfiled)
+    }
+
     /// Everything the concierge has written, read from its own repos.
     async fn written(&mut self) -> Result<Written, ConciergeError> {
         let mut written = Written::default();
@@ -434,10 +467,8 @@ impl Concierge {
             answer,
             created_at: clock::now(),
         };
-        self.report
-            .put_record(Work::NSID, &ask.key(), work.record()?)
-            .await?;
-        self.file(&self.report, Work::NSID, &ask.key()).await
+        self.write(&self.report, Work::NSID, &ask.key(), work.record()?)
+            .await
     }
 
     /// Move one ask's work on as far as it goes now.
@@ -621,10 +652,7 @@ impl Concierge {
             }
         };
         let rkey = generate_tid();
-        self.requests
-            .put_record(InferenceRequest::NSID, &rkey, record)
-            .await?;
-        self.file(&self.requests, InferenceRequest::NSID, &rkey)
+        self.write(&self.requests, InferenceRequest::NSID, &rkey, record)
             .await?;
         Ok(Stands::Working(match again {
             true => "the model was shown what came back, and is thinking".to_owned(),
@@ -713,8 +741,7 @@ impl Concierge {
                                 message: error.to_string(),
                             }
                         })?;
-                    work.put_record(Call::NSID, &rkey, record).await?;
-                    self.file(work, Call::NSID, &rkey).await?;
+                    self.write(work, Call::NSID, &rkey, record).await?;
                     let made = Made {
                         seat,
                         named,

@@ -69,18 +69,34 @@ impl Held for Repo {
     }
 }
 
+/// Every record in one collection, as the repo holds it, with the ref
+/// to each.
+fn lifted(copy: &(impl Held + ?Sized), collection: &str) -> Vec<(Ref, Value)> {
+    let read = copy
+        .listed(collection)
+        .into_iter()
+        .filter_map(|(rkey, cid)| {
+            let record = copy.value(collection, &rkey)?;
+            let named = Ref {
+                uri: format!("at://{}/{collection}/{rkey}", copy.did()),
+                cid: cid.to_string(),
+            };
+            Some((named, record))
+        });
+    read.collect()
+}
+
+fn parsed<R: Record>(lifted: Vec<(Ref, Value)>) -> Vec<(Ref, R)> {
+    let read = lifted
+        .into_iter()
+        .filter_map(|(named, record)| Some((named, R::read(&record).ok()?)));
+    read.collect()
+}
+
 /// Every record of one kind a repo holds, with the ref to each. A
 /// record that is not what its collection says is passed over.
 pub fn held<R: Record>(copy: &(impl Held + ?Sized)) -> Vec<(Ref, R)> {
-    let read = copy.listed(R::NSID).into_iter().filter_map(|(rkey, cid)| {
-        let record = copy.value(R::NSID, &rkey)?;
-        let named = Ref {
-            uri: format!("at://{}/{}/{rkey}", copy.did(), R::NSID),
-            cid: cid.to_string(),
-        };
-        Some((named, R::read(&record).ok()?))
-    });
-    read.collect()
+    parsed(lifted(copy, R::NSID))
 }
 
 /// A repo to read from. See the [module](self).
@@ -118,7 +134,9 @@ impl Shelf {
 
     /// Every record of one kind it holds now, with the ref to each.
     pub async fn held<R: Record>(&self) -> Vec<(Ref, R)> {
-        self.read(|copy| held::<R>(copy)).await
+        // the repo is held only while the records are lifted out, so
+        // a followed one can take in what is new while they are read
+        parsed(self.read(|copy| lifted(copy, R::NSID)).await)
     }
 
     /// Whether anything has been read of it yet. A repo of this peer's

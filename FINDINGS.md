@@ -504,9 +504,10 @@ was not to move the secret at all.
 request and closed after it are still to come.
 
 - **What.** Reading is granted per repo, never per record. So each set of
-  readers has its own repo, which Geese calls a desk: one where
-  the user's peer writes each service's calls, one where the user keeps
-  each service's rules, one for each model's requests. A desk has its own key, minted when it is opened, and its
+  readers has its own repo, which Geese calls a desk: the asks
+  and the report the user's peer keeps for itself, one for each model's
+  requests, one where it writes each service's calls, one where the
+  user keeps each service's rules. A desk has its own key, minted when it is opened, and its
   readers are capability records inside it.
 - **Whose limit.** FastATP's, and by its own account: different
   listeners means different repos.
@@ -641,11 +642,11 @@ that fails the day FastATP closes it.
   had a stream open on the first desk, it goes on receiving that desk's
   new records until the stream breaks for some other reason. A reader
   evicted from its only desk on a host loses the tunnel and the stream
-  with it. In the cast Geese ships, a service reads one desk on each
-  host, so removing a service always cuts it off. The case that leaks is
-  a peer the user keeps for one purpose and removes for another. No
-  peer in the cast is in that place since the concierge became a loop
-  in the user's peer.
+  with it. In the cast Geese ships, a service reads two desks on the
+  user's peer, its rules and its calls. Removing a service takes it off
+  both, and that cuts it off. The case that leaks is a service taken
+  off one of the two and left on the other: it keeps the tunnel, and a
+  stream it had open on the first runs on.
 - **What Geese does.** Nothing clever. The way to cut the stream from
   the application is to stop hosting the desk and host it again, which
   drops every reader and leaves two live handles on one repo. That is a
@@ -921,7 +922,7 @@ that fails the day FastATP closes it.
   has to have its pin deleted by hand on every peer that met it. And
   because each desk is a repo with a key of its own (workaround 5), a
   card lists a DID for every desk, and adding a service means the
-  user's peer opens three desks, writes a new card and is started
+  user's peer opens two desks, writes a new card and is started
   again.
 - **What it says.** Signing a card with its peer's key would not help:
   a stranger signs a card for a key of its own just as well, and a peer
@@ -966,6 +967,7 @@ that fails the day FastATP closes it.
   broken into could ask for calls and could not approve one. Now the
   loop runs in the process that holds the user's keys, so that line is
   inside one program and no longer between two machines. What was
-  gained: one peer, one tunnel pair and one set of desks fewer, and
+  gained: one peer and one tunnel pair fewer (the desks it kept are
+  now the user's peer's), and
   nothing in the install delegates for the user from somewhere the user
   is not.

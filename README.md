@@ -107,6 +107,10 @@ serve_port = 2583                         # repos, inside the tunnel only
 [peers]                       # the other peers, by the names on their cards
 model = "model"
 services = ["time", "fetch"]
+
+[dashboard]
+listen = "127.0.0.1:8080"     # the dashboard, on this machine only
+archive = "/archive"          # the trail: a proof of every record
 ```
 
 Nothing in the file has a default that names a place, and it holds no

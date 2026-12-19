@@ -251,19 +251,7 @@ fn named(named: &Ref) -> Value {
 
 /// Every record of one kind in a repo of the user's own.
 async fn own<R: Record>(desk: &RepoHandle) -> Vec<(Ref, R)> {
-    let repo = desk.repo().await;
-    let read = repo
-        .list_records(R::NSID)
-        .into_iter()
-        .filter_map(|(rkey, cid)| {
-            let record = repo.get_record(R::NSID, &rkey).ok()??;
-            let named = Ref {
-                uri: format!("at://{}/{}/{rkey}", desk.did(), R::NSID),
-                cid: cid.to_string(),
-            };
-            Some((named, R::read(&record).ok()?))
-        });
-    read.collect()
+    crate::shelf::held(&*desk.repo().await)
 }
 
 /// A JSON text as JSON, or as the text it is when it is not.
