@@ -130,21 +130,24 @@ async fn what_a_server_sends_in_the_middle_of_an_answer_is_dealt_with() {
     let mut server = Stdio::start(&standin(&["--chatty"])).await.unwrap();
 
     assert_eq!(server.tools().await.unwrap().len(), 6);
-    assert!(!server.tools_changed());
+    assert!(!server.tools_changed().await);
     let said = server
         .call("echo", &json!({ "text": "still here" }))
         .await
         .unwrap();
     assert_eq!(text(&said), "still here");
 
-    // after the call it said its tools changed; that is read with the
-    // next answer, and told once
-    server
+    // after its answer it said its tools changed: nothing more is asked
+    // of it, and the change is still seen, and told once
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(server.tools_changed().await);
+    assert!(!server.tools_changed().await);
+    // and the conversation goes on
+    let said = server
         .call("echo", &json!({ "text": "again" }))
         .await
         .unwrap();
-    assert!(server.tools_changed());
-    assert!(!server.tools_changed());
+    assert_eq!(text(&said), "again");
 }
 
 #[tokio::test]
@@ -233,31 +236,18 @@ async fn a_program_that_is_not_there_or_is_no_server_is_named() {
 
 #[tokio::test]
 async fn answers_that_are_not_the_protocol_are_refused_by_name() {
-    // each is a server that answers the greeting properly, then one
-    // request in its own way
-    let greeted =
-        r#"read line; echo '{"jsonrpc":"2.0","id":1,"result":{}}'; read line; read line;"#;
-    for (then, expected) in [
+    for (result, expected) in [
+        (r#"{"tools":"none"}"#, "no list of tools"),
         (
-            r#"echo '{"jsonrpc":"2.0","id":2,"result":{"tools":"none"}}'"#,
-            "no list of tools",
+            r#"{"tools":[{"title":"nameless","inputSchema":{}}]}"#,
+            "no name",
         ),
-        (
-            r#"echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"title":"nameless"}]}}'"#,
-            "no object with a name",
-        ),
-        (
-            r#"echo '{"jsonrpc":"2.0","id":2,"result":"text"}'"#,
-            "no result object",
-        ),
-        (
-            r#"echo '{"jsonrpc":"2.0","id":99,"result":{}}'"#,
-            "nobody asked for",
-        ),
+        (r#"{"tools":[{"name":"schemaless"}]}"#, "no input schema"),
+        (r#"{"tools":[],"nextCursor":7}"#, "cursor that is not text"),
+        (r#""text""#, "no result object"),
     ] {
-        let mut program = Program::new("sh");
-        program.arguments = vec!["-c".to_owned(), format!("{greeted} {then}; sleep 2")];
-        let mut server = Stdio::start(&program).await.unwrap();
+        let answer = format!(r#"{{"jsonrpc":"2.0","id":2,"result":{result}}}"#);
+        let mut server = Stdio::start(&answers_with(&answer)).await.unwrap();
 
         let refused = server.tools().await.unwrap_err();
 
@@ -266,9 +256,111 @@ async fn answers_that_are_not_the_protocol_are_refused_by_name() {
     }
 }
 
+/// A server, as a shell script, that greets properly and then answers
+/// the one request after it with `answer`, a whole line.
+fn answers_with(answer: &str) -> Program {
+    let greeting = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"sh"}}}"#;
+    let script =
+        format!("read line; echo '{greeting}'; read line; read line; echo '{answer}'; sleep 2");
+    let mut program = Program::new("sh");
+    program.arguments = vec!["-c".to_owned(), script];
+    program.patience = Duration::from_millis(500);
+    program
+}
+
+#[tokio::test]
+async fn an_answer_to_something_nobody_asked_ends_the_conversation() {
+    let stray = r#"{"jsonrpc":"2.0","id":99,"result":{}}"#;
+    let mut server = Stdio::start(&answers_with(stray)).await.unwrap();
+
+    let refused = server.tools().await.unwrap_err();
+
+    assert!(
+        refused.to_string().contains("nobody asked for"),
+        "{refused}"
+    );
+    assert!(matches!(
+        server.tools().await.unwrap_err(),
+        McpError::Broken
+    ));
+}
+
+#[tokio::test]
+async fn a_line_that_is_not_json_rpc_is_not_taken_for_an_answer() {
+    // the right id and a result, and no word that it is JSON-RPC
+    let unmarked = r#"{"id":2,"result":{"tools":[]}}"#;
+    let mut server = Stdio::start(&answers_with(unmarked)).await.unwrap();
+
+    let waited = server.tools().await.unwrap_err();
+
+    assert!(matches!(waited, McpError::Silent { .. }), "{waited}");
+}
+
+#[tokio::test]
+async fn a_result_that_cannot_be_read_as_one_is_refused_and_the_server_asked_again() {
+    for malformed in [
+        r#"{"text":"no content"}"#,
+        r#"{"content":[],"isError":"no"}"#,
+    ] {
+        let answer = format!(r#"{{"jsonrpc":"2.0","id":2,"result":{malformed}}}"#);
+        let mut server = Stdio::start(&answers_with(&answer)).await.unwrap();
+
+        let refused = server.call("anything", &json!({})).await.unwrap_err();
+
+        assert!(matches!(refused, McpError::Protocol { .. }), "{refused}");
+        // it was an answer, only a bad one: the conversation is whole
+        let next = server.call("anything", &json!({})).await.unwrap_err();
+        assert!(matches!(next, McpError::Silent { .. }), "{next}");
+    }
+}
+
+#[tokio::test]
+async fn a_greeting_answered_without_a_revision_geese_speaks_is_refused() {
+    for (about, expected) in [
+        (r#"{}"#, "no protocol revision"),
+        (
+            r#"{"protocolVersion":"2025-06-18"}"#,
+            "no protocol revision, capabilities",
+        ),
+        (
+            r#"{"protocolVersion":"1999-01-01","capabilities":{},"serverInfo":{}}"#,
+            "1999-01-01",
+        ),
+    ] {
+        let script =
+            format!(r#"read line; echo '{{"jsonrpc":"2.0","id":1,"result":{about}}}'; sleep 1"#);
+        let mut program = Program::new("sh");
+        program.arguments = vec!["-c".to_owned(), script];
+
+        let refused = Stdio::start(&program).await.unwrap_err();
+
+        assert!(matches!(refused, McpError::Protocol { .. }), "{refused}");
+        assert!(refused.to_string().contains(expected), "{refused}");
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_stops_between_requests_is_found_out_when_asked_what_changed() {
+    let greeting = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"sh"}}}"#;
+    let mut program = Program::new("sh");
+    program.arguments = vec![
+        "-c".to_owned(),
+        format!("read line; echo '{greeting}'; read line"),
+    ];
+    let mut server = Stdio::start(&program).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    assert!(!server.tools_changed().await);
+
+    assert!(matches!(
+        server.tools().await.unwrap_err(),
+        McpError::Broken
+    ));
+}
+
 #[tokio::test]
 async fn a_list_of_tools_with_no_end_is_given_up_on() {
-    let endless = r#"read line; echo '{"jsonrpc":"2.0","id":1,"result":{}}'; read line;
+    let endless = r#"read line; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"sh"}}}'; read line;
         n=2; while read line; do
           echo "{\"jsonrpc\":\"2.0\",\"id\":$n,\"result\":{\"tools\":[],\"nextCursor\":\"more\"}}"
           n=$((n+1)); done"#;
@@ -287,7 +379,7 @@ async fn a_server_let_go_is_asked_to_leave_and_killed_if_it_will_not() {
     let leaves = Stdio::start(&standin(&[])).await.unwrap();
     let folder = tempfile::tempdir().unwrap();
     let pid_file = folder.path().join("pid");
-    let greeted = r#"read line; echo '{"jsonrpc":"2.0","id":1,"result":{}}'"#;
+    let greeted = r#"read line; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{},"serverInfo":{"name":"sh"}}}'"#;
     let mut stays = Program::new("sh");
     // it says which process it is, then becomes one that reads nothing
     let script = format!(

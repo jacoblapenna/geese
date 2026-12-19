@@ -33,6 +33,11 @@ use tokio::process::{Child, ChildStdin, ChildStdout};
 /// it will speak, and any revision does for listing and calling tools.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 
+/// The protocol revisions Geese speaks. Listing and calling tools is
+/// the same in each. A server that answers the greeting with any other
+/// is one Geese cannot vouch for reading correctly.
+pub const PROTOCOL_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", PROTOCOL_VERSION];
+
 /// The longest line read from a server. A line that long is not a
 /// message Geese could keep in a record anyway.
 const LINE_MAX: u64 = 8 * 1024 * 1024;
@@ -111,8 +116,9 @@ pub trait Server: Send {
     ) -> BoxFuture<'a, Result<Value, McpError>>;
 
     /// Whether the server has said its tools changed since this was last
-    /// asked.
-    fn tools_changed(&mut self) -> bool;
+    /// asked. Whatever the server has sent unasked is read first, so a
+    /// change it announced between two requests is not missed.
+    fn tools_changed(&mut self) -> BoxFuture<'_, bool>;
 }
 
 /// The program to run as a server.
@@ -159,6 +165,9 @@ pub struct Stdio {
     child: Option<Child>,
     to: Option<ChildStdin>,
     from: BufReader<ChildStdout>,
+    /// The line being read. It is kept here, and not in the read, so
+    /// that a read given up on part way loses nothing.
+    line: Vec<u8>,
     patience: Duration,
     next_id: u64,
     about: Value,
@@ -203,6 +212,7 @@ impl Stdio {
             child: Some(child),
             to: Some(to),
             from,
+            line: Vec::new(),
             patience: program.patience,
             next_id: 0,
             about: Value::Null,
@@ -215,7 +225,22 @@ impl Stdio {
             "capabilities": {},
             "clientInfo": { "name": "geese", "version": env!("CARGO_PKG_VERSION") },
         });
-        server.about = server.ask("initialize", greeting).await?;
+        let about = server.ask("initialize", greeting).await?;
+        let speaks = about.get("protocolVersion").and_then(Value::as_str);
+        let sound = about.get("capabilities").is_some_and(Value::is_object)
+            && about.get("serverInfo").is_some_and(Value::is_object);
+        if !sound || !speaks.is_some_and(|version| PROTOCOL_VERSIONS.contains(&version)) {
+            return Err(McpError::Protocol {
+                method: "initialize".to_owned(),
+                reason: match speaks {
+                    Some(version) if sound => format!(
+                        "protocol revision {version:?}, and Geese speaks {PROTOCOL_VERSIONS:?}"
+                    ),
+                    _ => "no protocol revision, capabilities and server info".to_owned(),
+                },
+            });
+        }
+        server.about = about;
         server
             .send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
             .await?;
@@ -265,6 +290,64 @@ impl Stdio {
         answer
     }
 
+    /// The next message the server sends: a JSON-RPC object. None when
+    /// the server has stopped. A read given up on part way loses
+    /// nothing.
+    async fn message(&mut self) -> Result<Option<Value>, std::io::Error> {
+        loop {
+            let room = LINE_MAX.saturating_sub(self.line.len() as u64);
+            if room == 0 {
+                self.line.clear();
+                return Err(std::io::Error::other(format!(
+                    "the server sent a line longer than {LINE_MAX} bytes"
+                )));
+            }
+            let read = (&mut self.from)
+                .take(room)
+                .read_until(b'\n', &mut self.line)
+                .await?;
+            if read == 0 {
+                return Ok(None);
+            }
+            if self.line.last() != Some(&b'\n') {
+                // the line is not whole yet
+                continue;
+            }
+            let line = std::mem::take(&mut self.line);
+            // servers are known to print to standard output by mistake:
+            // a line that is no JSON-RPC message is passed over
+            match serde_json::from_slice::<Value>(&line) {
+                Ok(message) if message.get("jsonrpc") == Some(&json!("2.0")) => {
+                    return Ok(Some(message));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Deal with a message that is not an answer: a request of the
+    /// server's own, or a notification. Answers whether it was one.
+    async fn unasked(&mut self, message: &Value) -> Result<bool, McpError> {
+        let method = message.get("method").and_then(Value::as_str);
+        match (message.get("id"), method) {
+            (Some(theirs), Some(asked)) => {
+                let reply = match asked {
+                    "ping" => json!({ "jsonrpc": "2.0", "id": theirs, "result": {} }),
+                    _ => json!({ "jsonrpc": "2.0", "id": theirs, "error": {
+                        "code": -32601, "message": "Geese does not offer this to a server" } }),
+                };
+                self.send(&reply).await?;
+                Ok(true)
+            }
+            (None, Some("notifications/tools/list_changed")) => {
+                self.tools_changed = true;
+                Ok(true)
+            }
+            (None, Some(_)) => Ok(true),
+            _ => Ok(false),
+        }
+    }
+
     /// Read until the answer to request `id` comes, dealing with whatever
     /// else the server sends first.
     async fn answer_to(&mut self, id: u64, method: &str) -> Result<Value, McpError> {
@@ -273,60 +356,50 @@ impl Stdio {
             reason,
         };
         loop {
-            let mut line = Vec::new();
-            let read = (&mut self.from)
-                .take(LINE_MAX)
-                .read_until(b'\n', &mut line)
-                .await?;
-            if read == 0 {
+            let Some(message) = self.message().await? else {
                 return Err(McpError::Stopped {
                     method: method.to_owned(),
                 });
-            }
-            if line.last() != Some(&b'\n') && read as u64 == LINE_MAX {
-                return Err(protocol(format!("a line longer than {LINE_MAX} bytes")));
-            }
-            // servers are known to print to standard output by mistake; a
-            // line that is no message is passed over
-            let message = match serde_json::from_slice::<Value>(&line) {
-                Ok(message) if message.is_object() => message,
-                _ => continue,
             };
-            match (
-                message.get("id"),
-                message.get("method").and_then(Value::as_str),
-            ) {
-                // a request of the server's own
-                (Some(theirs), Some(asked)) => {
-                    let reply = match asked {
-                        "ping" => json!({ "jsonrpc": "2.0", "id": theirs, "result": {} }),
-                        _ => json!({ "jsonrpc": "2.0", "id": theirs, "error": {
-                            "code": -32601, "message": "Geese does not offer this to a server" } }),
-                    };
-                    self.send(&reply).await?;
-                }
-                (None, Some("notifications/tools/list_changed")) => self.tools_changed = true,
-                (None, Some(_)) => {}
-                (Some(theirs), None) if theirs.as_u64() == Some(id) => {
-                    if let Some(error) = message.get("error") {
-                        return Err(McpError::Refused {
-                            method: method.to_owned(),
-                            code: error.get("code").and_then(Value::as_i64).unwrap_or(0),
-                            message: error
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned(),
-                        });
-                    }
-                    return match message.get("result") {
-                        Some(result) if result.is_object() => Ok(result.clone()),
-                        _ => Err(protocol("an answer with no result object".to_owned())),
-                    };
-                }
-                // an answer to something else: nothing else was asked
-                _ => return Err(protocol(format!("an answer nobody asked for: {message}"))),
+            if self.unasked(&message).await? {
+                continue;
             }
+            if message.get("id").and_then(Value::as_u64) != Some(id) {
+                // an answer to something else: nothing else was asked
+                return Err(protocol(format!("an answer nobody asked for: {message}")));
+            }
+            if let Some(error) = message.get("error") {
+                return Err(McpError::Refused {
+                    method: method.to_owned(),
+                    code: error.get("code").and_then(Value::as_i64).unwrap_or(0),
+                    message: error
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                });
+            }
+            return match message.get("result") {
+                Some(result) if result.is_object() => Ok(result.clone()),
+                _ => Err(protocol("an answer with no result object".to_owned())),
+            };
+        }
+    }
+
+    /// Read what the server has already sent unasked, without waiting
+    /// for more.
+    async fn catch_up(&mut self) {
+        while !self.broken {
+            // polled once: a message that is already there is taken, and
+            // one that is not is not waited for
+            let waiting = tokio::time::timeout(Duration::ZERO, self.message()).await;
+            let dealt_with = match waiting {
+                Err(_) => return,
+                Ok(Ok(Some(message))) => self.unasked(&message).await.unwrap_or(false),
+                Ok(Ok(None) | Err(_)) => false,
+            };
+            // stopped, unreadable, or an answer when nothing was asked
+            self.broken = !dealt_with;
         }
     }
 
@@ -350,14 +423,19 @@ impl Stdio {
             let listed = listed.ok_or_else(|| protocol("no list of tools"))?;
             for tool in listed.drain(..) {
                 let named = tool.get("name").and_then(Value::as_str).is_some();
-                if !tool.is_object() || !named {
-                    return Err(protocol("a tool that is no object with a name"));
+                let takes = tool.get("inputSchema").is_some_and(Value::is_object);
+                if !named || !takes {
+                    return Err(protocol(
+                        "a tool that has no name or no input schema object",
+                    ));
                 }
                 tools.push(tool);
             }
-            match page.get("nextCursor").and_then(Value::as_str) {
-                Some(next) => cursor = Some(next.to_owned()),
-                None => return Ok(tools),
+            match page.get("nextCursor") {
+                None | Some(Value::Null) => return Ok(tools),
+                Some(Value::String(next)) => cursor = Some(next.clone()),
+                // taken for the end, it would be a list cut short
+                Some(_) => return Err(protocol("a cursor that is not text")),
             }
         }
         Err(protocol("a list of tools with no end"))
@@ -393,13 +471,28 @@ impl Server for Stdio {
         name: &'a str,
         arguments: &'a Value,
     ) -> BoxFuture<'a, Result<Value, McpError>> {
-        Box::pin(self.ask(
-            "tools/call",
-            json!({ "name": name, "arguments": arguments }),
-        ))
+        Box::pin(async move {
+            let asked = json!({ "name": name, "arguments": arguments });
+            let result = self.ask("tools/call", asked).await?;
+            // every field is handed on; these two are the ones a result
+            // cannot be read without
+            let content = result.get("content").is_some_and(Value::is_array);
+            let is_error = result.get("isError").is_none_or(Value::is_boolean);
+            if !content || !is_error {
+                return Err(McpError::Protocol {
+                    method: "tools/call".to_owned(),
+                    reason: "a result with no content list, or an isError that is not yes or no"
+                        .to_owned(),
+                });
+            }
+            Ok(result)
+        })
     }
 
-    fn tools_changed(&mut self) -> bool {
-        std::mem::take(&mut self.tools_changed)
+    fn tools_changed(&mut self) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            self.catch_up().await;
+            std::mem::take(&mut self.tools_changed)
+        })
     }
 }
