@@ -11,6 +11,7 @@ COPY . .
 # image. The binaries are copied out of the cache to where the next stages
 # find them.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
     cargo build --locked --release -p geese --bin geese --bin standin-mcp --example tunnel_pair \
  && mkdir /out \

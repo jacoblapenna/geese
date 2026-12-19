@@ -23,6 +23,7 @@ use geese::config::Config;
 use geese::connect::{Hello, USER};
 use geese::host::Host;
 use geese::peer::{Ground, Peer, PeerError, Running, Say, Tempo, Tunnelled};
+use geese::records::Ref;
 use geese::watch::Pace;
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -440,6 +441,42 @@ async fn three_config_files_make_an_install_that_answers() {
     sign_rules(&base, "standin").await;
     let done = ask_and_approve(&base, "standin").await;
     assert_eq!(done["answer"], "The tool said: honk");
+
+    // an app that is this peer needs no door to it: the running peer
+    // hands over the same look and the same signatures
+    assert!(thinker.view().is_none());
+    let view = me.view().unwrap();
+    let words = r#"Please echo {"text": "honk again"} for me."#;
+    let again = view.user().ask(words).await.unwrap();
+    let waits = state(&base, "a second call that waits", |state| {
+        let asks = state["asks"].as_array()?.iter();
+        let mine = asks
+            .into_iter()
+            .find(|ask| ask["ask"]["uri"] == again.uri.as_str())?;
+        let call = mine["calls"].get(0)?;
+        (call["needsYou"] == true).then(|| Ref {
+            uri: call["call"]["uri"].as_str().unwrap().to_owned(),
+            cid: call["call"]["cid"].as_str().unwrap().to_owned(),
+        })
+    })
+    .await;
+    assert_eq!(
+        view.state().await["asks"][0]["ask"]["uri"],
+        again.uri.as_str()
+    );
+    // an answer is to a call that waits for that service, exactly
+    let other = Ref {
+        uri: waits.uri.clone(),
+        cid: again.cid.clone(),
+    };
+    let refused = view.decide("standin", &other, true).await.unwrap_err();
+    assert!(refused.to_string().contains("no such call"), "{refused}");
+    assert!(view.decide("nobody", &waits, true).await.is_err());
+    view.decide("standin", &waits, true).await.unwrap();
+    state(&base, "the second answer", |state| {
+        (state["asks"][0]["answer"] == "The tool said: honk again").then_some(())
+    })
+    .await;
     assert_eq!(done["model"], "rote");
     let trace = json!({ "call": done["calls"][0]["call"] });
     let walked = async {

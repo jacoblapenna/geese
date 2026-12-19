@@ -228,6 +228,31 @@ cargo run -p geese --example try_model -- \
     https://example.com/v1 your-model "Use the echo tool to say honk."
 ```
 
+### The user's peer as an app
+
+`geese-app` is the user's peer as a native app, built on
+[Rune](https://github.com/anomalyco/rune). Linux today. Starting the app
+starts the peer: its keys, its repos and its tunnel are all in that one
+process, and its WireGuard runs inside it, so it asks for no root and
+leaves no network interface behind.
+
+```bash
+GEESE_CONFIG=/etc/geese/me.toml cargo run -p geese-app
+```
+
+It reads the same file `geese run` does for a user's peer, from
+`GEESE_CONFIG` or from `me.toml` in the app's own config folder
+(`~/.config/geese/` on Linux). It shows the model and each service with
+a Connect button that opens that peer's own page in your browser, then
+what you asked for, each call that waits on you with Approve and Deny,
+and the answers.
+
+Not in the app yet: setting what a service may do, walking a call back
+to your words, and adding a service. The dashboard still does the first
+two, and the app's peer serves it at its `[dashboard]` address as
+before. The app has not yet been run against peers in containers: their
+pages and tunnel ports are not published to the machine they run on.
+
 ## The name
 
 The peers of a goose are geese.

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/geese", "xtask"]
+members = ["crates/app", "crates/geese", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -36,6 +36,9 @@ base64 = "0.22"
 getrandom = "0.4"
 futures-core = "0.3"
 futures-sink = "0.3"
+# The app's windows. Rune has no releases yet: it is pinned to a commit
+# of its `dev` branch, which is never rewritten.
+rune = { git = "https://github.com/anomalyco/rune", rev = "b8a1011e572cc5a974bc6327de53ef6e90af00bd" }
 
 [workspace.lints.rust]
 # No unsafe code anywhere in Geese: `forbid` cannot be switched back on by an

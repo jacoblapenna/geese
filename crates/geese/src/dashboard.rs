@@ -139,7 +139,7 @@ impl std::fmt::Debug for Dashboard {
 
 /// A request that was not done, and what to tell whoever asked.
 #[derive(Debug)]
-struct Refused {
+pub struct Refused {
     status: StatusCode,
     why: String,
 }
@@ -154,6 +154,12 @@ impl Refused {
 
     fn bad(why: impl Into<String>) -> Refused {
         Refused::new(StatusCode::BAD_REQUEST, why)
+    }
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
     }
 }
 
@@ -596,25 +602,47 @@ impl Dashboard {
     }
 
     async fn approve(&self, service: &str, body: &Value) -> Answer {
-        let inner = &self.0;
-        let no_service = || Refused::from(UserError::NoService(service.to_owned()));
-        let view = inner.services.get(service).ok_or_else(no_service)?;
+        // a service that is not there is said before what is wrong
+        // with the rest
+        if !self.0.services.contains_key(service) {
+            return Err(UserError::NoService(service.to_owned()).into());
+        }
         let call = call_named(body)?;
         let Some(approved) = body.get("approved").and_then(Value::as_bool) else {
             return Err(Refused::bad("`approved` is true or false"));
         };
+        let signed = self.decide(service, &call, approved).await?;
+        done(&json!({ "approval": named(&signed) }))
+    }
+
+    /// The user this is the interface of: who asks, and who signs.
+    #[must_use]
+    pub fn user(&self) -> &User {
+        &self.0.user
+    }
+
+    /// Sign the user's answer to a call that waits on them: let it
+    /// through to `service`, or not.
+    ///
+    /// # Errors
+    ///
+    /// When no service has that name, the call does not wait for it, or
+    /// the answer cannot be signed.
+    pub async fn decide(&self, service: &str, call: &Ref, approved: bool) -> Result<Ref, Refused> {
+        let inner = &self.0;
+        let no_service = || Refused::from(UserError::NoService(service.to_owned()));
+        let view = inner.services.get(service).ok_or_else(no_service)?;
         // an answer is to a call that waits in the main repo for this
         // service, exactly as named: never to an address a page made up
         let kept = own::<Call>(inner.user.main()).await;
         let waits = kept
             .iter()
-            .any(|(at, kept)| at == &call && kept.tool.did() == view.service.did());
+            .any(|(at, kept)| at == call && kept.tool.did() == view.service.did());
         if !waits {
             let why = "no such call is waiting: it may have been taken back, or have changed";
             return Err(Refused::new(StatusCode::NOT_FOUND, why));
         }
-        let signed = inner.user.approve(&call, approved).await?;
-        done(&json!({ "approval": named(&signed) }))
+        Ok(inner.user.approve(call, approved).await?)
     }
 
     async fn trace(&self, body: &Value) -> Answer {

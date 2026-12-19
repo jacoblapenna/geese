@@ -1,0 +1,267 @@
+//! The window: what the peer has to show, and the few things the user
+//! does with it.
+
+use rune::tok::{self, Theme, radius, type_};
+use rune::{Color, Cx, El, ScrollSpec, TextEdit, col, el, row, text, text_input};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::model::{Ask, Call, Look, Phase, Seat};
+use crate::work::{Shown, Tell};
+
+/// The window's state: what it was last told, and what is being typed.
+pub struct State {
+    /// How far the peer has got.
+    pub phase: Phase,
+    /// What the user is typing to ask for.
+    pub words: TextEdit,
+    /// The last thing that could not be done, until something can.
+    pub refused: Option<String>,
+    tell: UnboundedSender<Tell>,
+}
+
+impl State {
+    /// A window that tells the peer what the user does through `tell`.
+    pub fn new(tell: UnboundedSender<Tell>) -> State {
+        State {
+            phase: Phase::Starting,
+            words: TextEdit::new(""),
+            refused: None,
+            tell,
+        }
+    }
+
+    /// Take in what the peer says.
+    pub fn show(&mut self, shown: Shown) {
+        match shown {
+            Shown::Phase(phase) => self.phase = phase,
+            Shown::Refused(why) => self.refused = Some(why),
+        }
+    }
+
+    fn tell(&mut self, tell: Tell) {
+        self.refused = match self.tell.send(tell) {
+            Ok(()) => None,
+            Err(_) => Some("the peer has stopped".to_owned()),
+        };
+    }
+
+    fn ask(&mut self) {
+        let words = self.words.text.trim().to_owned();
+        if !words.is_empty() {
+            self.tell(Tell::Ask(words));
+            self.words = TextEdit::new("");
+        }
+    }
+}
+
+/// The whole window.
+pub fn view(state: &State, cx: &mut Cx<State>) -> El {
+    let t = tok::theme(cx.system_dark());
+    let dark = cx.system_dark();
+    let body = match &state.phase {
+        Phase::Starting => note("Starting your peer.", t.text_secondary),
+        Phase::Stopped(why) => col()
+            .key("stopped")
+            .w_full()
+            .gap(8.0)
+            .child(note("Your peer is not running.", t.text))
+            .child(note(why, t.text_secondary)),
+        Phase::Connecting { door, seats } => connecting(door, seats, &t, dark),
+        Phase::Running(look) => running(state, look, &t, dark),
+    };
+    let mut page = col()
+        .w_full()
+        .h_full()
+        .padding(20.0)
+        .gap(16.0)
+        .fill(t.bg)
+        .child(text("Geese").font(type_::TITLE).color(t.text));
+    if let Some(why) = &state.refused {
+        page = page.child(note(why, t.text).key("refused"));
+    }
+    page.child(body)
+}
+
+fn note(words: &str, color: Color) -> El {
+    let words = text(words.to_owned()).font(type_::BODY).color(color);
+    words.w_full().wrap()
+}
+
+/// A line of smaller words, wrapped at the width it is given.
+fn small(words: impl Into<String>, t: &Theme) -> El {
+    let words = text(words.into()).font(type_::LABEL);
+    words.color(t.text_secondary).wrap()
+}
+
+fn button(key: String, label: &str, fill: Color, t: &Theme) -> El {
+    el().key(key)
+        .role("button")
+        .label(label.to_owned())
+        .focusable(true)
+        .h(32.0)
+        .px(14.0)
+        .center()
+        .radius(radius::SM)
+        .fill(fill)
+        .child(text(label.to_owned()).font(type_::LABEL).color(t.text))
+}
+
+fn card(key: String, t: &Theme) -> El {
+    col()
+        .key(key)
+        .w_full()
+        .padding(14.0)
+        .gap(8.0)
+        .radius(radius::SM)
+        .fill(t.card)
+}
+
+/// The model and each service, and a way to connect the ones that are
+/// not: a link to this peer's own door, which sends the browser on to
+/// that peer's own page.
+fn connecting(door: &str, seats: &[Seat], t: &Theme, dark: bool) -> El {
+    let mut list = col().key("seats").w_full().gap(8.0);
+    for seat in seats {
+        let name = &seat.name;
+        let state = if seat.connected {
+            small("Connected", t)
+        } else {
+            button(
+                format!("connect-{name}"),
+                "Connect",
+                tok::accent(0, dark),
+                t,
+            )
+            .href(format!("http://{door}/connect/{name}"))
+        };
+        let named = col()
+            .grow(1.0)
+            .gap(2.0)
+            .child(text(name.clone()).font(type_::BODY).color(t.text))
+            .child(small(seat.role, t));
+        list = list.child(
+            card(format!("seat-{name}"), t)
+                .child(row().w_full().center_y().child(named).child(state)),
+        );
+    }
+    let why = "Connect the model and each service. Each opens in your browser, on that \
+               peer's own page, which shows who is asking before it agrees.";
+    col()
+        .w_full()
+        .gap(12.0)
+        .child(note(why, t.text_secondary))
+        .child(list)
+}
+
+fn running(state: &State, look: &Look, t: &Theme, dark: bool) -> El {
+    let field = text_input(&state.words, type_::BODY)
+        .key("words")
+        .label("What do you want done?")
+        .placeholder("What do you want done?", t.text_secondary)
+        .color(t.text)
+        .grow(1.0)
+        .h(40.0)
+        .padding(10.0)
+        .radius(radius::SM)
+        .fill(t.card)
+        .on_edit(|s: &mut State| &mut s.words)
+        .on_submit(|s: &mut State, _| s.ask());
+    let ask = button("ask".to_owned(), "Ask", tok::accent(0, dark), t)
+        .h(40.0)
+        .on_press(State::ask);
+    let mut page = col()
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .gap(12.0)
+        .child(row().w_full().gap(8.0).child(field).child(ask));
+    for service in &look.services {
+        if let Some(trouble) = &service.trouble {
+            let words = format!("{} is not being read: {trouble}", service.name);
+            page = page.child(note(&words, t.text_secondary));
+        }
+    }
+    let mut asks = col()
+        .key("asks")
+        .w_full()
+        .grow(1.0)
+        .shrink()
+        .gap(10.0)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        });
+    if look.asks.is_empty() {
+        asks = asks.child(note("Nothing asked yet.", t.text_secondary));
+    }
+    for ask in &look.asks {
+        asks = asks.child(asked(ask, t, dark));
+    }
+    page.child(asks)
+}
+
+fn asked(ask: &Ask, t: &Theme, dark: bool) -> El {
+    let key = &ask.key;
+    let mut shown = card(format!("ask-{key}"), t)
+        .child(note(&ask.words, t.text))
+        .child(small(format!("{}: {}", ask.state, ask.detail), t).w_full());
+    for call in &ask.calls {
+        shown = shown.child(called(key, call, t, dark));
+    }
+    if let Some(answer) = &ask.answer {
+        shown = shown.child(note(answer, t.text).key(format!("answer-{key}")));
+    }
+    shown
+}
+
+/// One tool call: what would be run, how it stands, and when it waits
+/// on the user, the two answers.
+fn called(ask: &str, call: &Call, t: &Theme, dark: bool) -> El {
+    let key = format!("{ask}-{}", call.call.cid);
+    let what = format!("{} · {}", call.service, call.tool);
+    let mut shown = col()
+        .key(format!("call-{key}"))
+        .w_full()
+        .gap(6.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(text(what).font(type_::BODY).color(t.text).grow(1.0))
+                .child(small(call.state.clone(), t)),
+        )
+        .child(
+            text(call.arguments.to_string())
+                .font(type_::MONO_CAPTION)
+                .color(t.text_secondary)
+                .w_full()
+                .wrap(),
+        );
+    if call.needs_you {
+        let answer = |approved: bool| {
+            let (service, named) = (call.service.clone(), call.call.clone());
+            move |s: &mut State| {
+                s.tell(Tell::Decide {
+                    service: service.clone(),
+                    call: named.clone(),
+                    approved,
+                });
+            }
+        };
+        let approve = button(format!("approve-{key}"), "Approve", tok::accent(0, dark), t);
+        let deny = button(format!("deny-{key}"), "Deny", t.control_off, t);
+        shown = shown.child(
+            row()
+                .gap(8.0)
+                .child(approve.on_press(answer(true)))
+                .child(deny.on_press(answer(false))),
+        );
+    }
+    if let Some(result) = &call.result {
+        shown = shown.child(small(result.clone(), t).w_full());
+    }
+    if let Some(refusal) = &call.refusal {
+        shown = shown.child(small(format!("{}: {}", refusal.reason, refusal.detail), t).w_full());
+    }
+    shown
+}
