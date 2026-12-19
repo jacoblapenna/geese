@@ -256,7 +256,7 @@ impl Host {
     /// then.
     pub async fn admit(&self, desk: &str, reader: &Reader) -> Result<(), HostError> {
         let handle = self.needed_desk(desk)?;
-        if !reader.did.starts_with("did:key:") {
+        if !identity::is_key(&reader.did) {
             return Err(HostError::NotAKey(reader.did.clone()));
         }
         let _one_at_a_time = self.admitting.lock().await;
@@ -271,6 +271,12 @@ impl Host {
     /// leaving a revocation record that says so, then take its key off
     /// the interface unless another desk here still admits that key.
     /// Answers whether it was a reader.
+    ///
+    /// From here on the reader is refused whatever it asks of this desk.
+    /// A stream it already had open is ended by its tunnel going, so one
+    /// that another desk here still admits keeps that stream until it
+    /// breaks: FastATP checks a reader when a stream opens and not again
+    /// (`FINDINGS.md`, workaround 10).
     ///
     /// # Errors
     ///

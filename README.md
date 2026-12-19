@@ -86,6 +86,13 @@ registered anywhere and nobody was asked: the peer's name is its public
 key. A new folder is a new peer. The folder holds the peer's key: git ignores
 any folder named `state`, so keep peers under one or outside the checkout.
 
+The rest of what is built is a library with tests, not yet reachable from
+the command line: the records and the walk from any tool call back to the
+words that asked for it, the user's rules and signed approvals, a peer's
+desks (a repo and key for each audience, with readers as signed records),
+and a verified copy of another peer's repo that recovers by itself.
+[FINDINGS.md](FINDINGS.md) says what each of those showed.
+
 ## The name
 
 The peers of a goose are geese.
