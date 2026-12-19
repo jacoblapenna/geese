@@ -9,10 +9,11 @@ use fastatp::dagcbor::Value;
 use fastatp::lexicon::Lexicon;
 use geese::NAMESPACE;
 use geese::records::{
-    Ask, Call, CarriedResult, FINISH_CALLS, FINISH_ERROR, FINISH_STOP, InferenceRequest,
-    InferenceResult, JSON_MAX, OfferedTool, ProposedCall, RECORDS, Record, Ref, Tool, ToolResult,
-    cid_of,
+    Ask, Call, CarriedRefusal, CarriedResult, FINISH_CALLS, FINISH_ERROR, FINISH_STOP,
+    InferenceRequest, InferenceResult, JSON_MAX, OfferedTool, ProposedCall, RECORDS, Record, Ref,
+    Tool, ToolResult, cid_of,
 };
+use geese::rules::Refusal;
 
 const WHEN: &str = "2026-12-18T09:30:00.000Z";
 const CID: &str = "bafyreidfayvfuwqa7qlnopdjiqrxzs6blmoeu4rujcjtnci5beludirz2a";
@@ -48,6 +49,7 @@ fn request() -> InferenceRequest {
         }],
         after: None,
         results: vec![],
+        refusals: Vec::new(),
         created_at: WHEN.to_owned(),
     }
 }
@@ -565,4 +567,39 @@ fn an_offered_tool_is_held_to_what_a_tool_is() {
         refused(&schemaless).ends_with("an offered tool's definition has no inputSchema object")
     );
     assert!(renamed.record().is_ok());
+}
+
+#[test]
+fn a_refusal_is_carried_after_a_proposal_and_never_beside_a_result_for_one_call() {
+    let carried = CarriedRefusal {
+        refusal: named(Refusal::NSID, "x"),
+        call: named(Call::NSID, "c"),
+        id: "call-2".to_owned(),
+        reason: "blocked".to_owned(),
+        detail: "The user's rules block this tool.".to_owned(),
+    };
+    let mut orphaned = request();
+    orphaned.refusals.push(carried.clone());
+    let result = named(ToolResult::NSID, "x");
+    let mut followed = carrying(result, named(Call::NSID, "c"), r#"{"content": []}"#, false);
+    followed.refusals.push(carried.clone());
+    let mut both = followed.clone();
+    both.refusals[0].id = "call-1".to_owned();
+    let mut twice = followed.clone();
+    twice.refusals.push(carried);
+    let mut of_a_result = followed.clone();
+    of_a_result.refusals[0].refusal = named(ToolResult::NSID, "x");
+    let mut for_a_tool = followed.clone();
+    for_a_tool.refusals[0].call = named(Tool::NSID, "add");
+
+    assert!(refused(&orphaned).ends_with("name it in `after`"));
+    assert_eq!(
+        InferenceRequest::read(&followed.record().unwrap()).unwrap(),
+        followed
+    );
+    let one_answer = r#"two carried answers are for the proposed call "call-1""#;
+    assert!(refused(&both).contains(one_answer));
+    assert!(refused(&twice).contains(&one_answer.replace("call-1", "call-2")));
+    assert!(refused(&of_a_result).contains("a carried refusal must name a here.geese.refusal"));
+    assert!(refused(&for_a_tool).contains("a carried refusal's call must name a here.geese.call"));
 }

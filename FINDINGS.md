@@ -275,6 +275,37 @@ And the model is one implementation of a two-function trait. Swapping
 a local model for a hosted one is a different peer in the same seat;
 the hosted model's API key lives in that peer and nowhere else.
 
+### The concierge remembers nothing, and loses nothing
+
+**Built** (`geese::concierge`, an ask to an answer end to end in tests
+with four real peers, the stand-in model and the stand-in MCP server).
+
+The concierge is the one part of an agent that usually holds
+everything: the conversation, the tool list, every service's token,
+the loop. Here it holds a pen and nothing else. It has no credential
+for any service, it does no thinking, and it keeps no state of its
+own. Where a piece of work stands is read from the repos each time:
+its own requests and calls, the model's proposals, the services'
+results and refusals. Stop it with a call waiting on the user, sign
+the approval while it is down, start it again, and the work carries on
+with one request and one call fewer to write, not one more. Nothing
+was designed for that. It is what is left when the loop's only memory
+is signed records other peers already hold copies of.
+
+It cannot decide a call runs. It writes a call record, and the service
+peer decides from the user's rules. It checks every call a proposal
+asks for before it writes any, so a proposal that names one tool the
+model was not shown makes no call at all. And when the user deletes an
+ask, the concierge deletes the calls of that ask nobody has answered:
+an approval that arrives afterwards approves a record that is no
+longer there, and the service peer runs nothing.
+
+For each ask it writes one record in a repo the user reads: working
+and on what, done with the address of the proposal that is the answer,
+or stopped and why. A dashboard needs nothing else to show progress,
+and nothing in it is the concierge's word alone: the answer it points
+to is the model peer's signed record.
+
 ## Workarounds
 
 ### 1. Logging in to a service
@@ -691,11 +722,61 @@ that fails the day FastATP closes it.
   whoever asked also ran every call.
 - **Cost.** One sentence the model is shown that is in no record. It is
   fixed text, decided by which proposed calls have no carried result,
-  so it can be rebuilt from the records exactly. It is also less than
-  the model could be told: why a call was refused is in a signed
-  refusal the model never sees. Carrying refusals to the model is the
-  concierge's to do and is not built yet.
+  so it can be rebuilt from the records exactly. It is only for a call
+  nobody has answered. A call the service peer refused is different:
+  the concierge carries the signed refusal to the model the way it
+  carries a result, the model is told why in the service peer's own
+  words, and a trace checks that those words are the ones the service
+  signed.
 - **What it says.** Nothing about FastATP. The same adapter is where a
   model's sloppiness is caught: arguments that are not JSON, two calls
   under one id, a tool that was never offered. Each ends the request in
   a signed error and never in a call.
+
+### 18. Knowing a list of records is whole
+
+**Built** (`geese::concierge`, reading `here.geese.status`).
+
+- **What.** A service peer offers its tools as one record each. The
+  concierge copies the whole list into its first request to the model.
+  A reader that arrives while the list is being written sees part of
+  it, and nothing in a repo says "there are more coming". The first
+  end to end run did exactly that: the model was offered no tools,
+  because the concierge read the service's repo between its first
+  commit and its tools. So the concierge waits until the service's
+  status record is there and the repo holds as many tool records as the
+  status says the service offers.
+- **Whose limit.** FastATP's, kept from the sync spec on purpose. Many
+  records can go in one commit (`apply_writes`), and a commit is all or
+  nothing, but a commit has a limit on how many paths it changes. A
+  server with more tools than that cannot publish them in one. So "this
+  set is complete" has to be said in a record whatever the size.
+- **Cost.** One count compared on every read, and a wait measured in
+  milliseconds at start. A tool whose definition changes while the
+  count stays the same can be read old; the call then names the old
+  record by hash and the service peer refuses it as changed.
+- **What it says.** Not a gap. A repo is a set of records with one
+  signed head, and a reader gets a consistent set at every head. What
+  it does not get is the writer's intent, and a count in a record is a
+  cheap way to sign that too.
+
+### 19. Tool names a model can say
+
+**Built** (`geese::concierge::shown_names`).
+
+- **What.** A model names the tool it wants by name alone, and the chat
+  protocols take only letters, digits, `_` and `-`, at most 64. MCP
+  servers name tools more freely, and two services may both have a
+  `search`. So the model is shown each tool under a name made for it:
+  other characters become `_`, a name two services share gets the
+  operator's name for its service in front, and anything that still
+  clashes is numbered. The call the concierge writes carries the
+  service's own name and the tool record's address and hash.
+- **Whose limit.** The model protocols'. Between peers a tool is an
+  address and a hash and needs no name at all.
+- **Cost.** A name in the conversation that the service never used.
+  Both are in the signed request, side by side: the shown name, and the
+  tool's own definition with its own name. A trace checks the call
+  against that pair.
+- **What it says.** Nothing about FastATP, and one more place where an
+  address with a hash made a naming problem small.

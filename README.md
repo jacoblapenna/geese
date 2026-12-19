@@ -104,7 +104,15 @@ requests from the concierge's repo, shows the model the conversation as
 the records hold it, and writes the model's proposal as a signed record
 that runs nothing. It speaks to any endpoint with the chat completions
 protocol, a local model served by Ollama or llama.cpp included, and to a
-rule-following stand-in that needs no model at all. A small MCP server
+rule-following stand-in that needs no model at all. The concierge is
+built too: it reads the user's asks, asks the model, writes a call for
+each tool call the model proposes, carries the results and the refusals
+back to the model, and says in a record how each ask stands. It keeps no
+state of its own, so it can be stopped and started in the middle of
+anything. In the tests an ask becomes an answer across four peers, and
+the call made on the way walks back to the words. What is not built yet
+is the user's own peer and dashboard to ask and approve from, and the
+one command that starts it all. A small MCP server
 with harmless tools and no login (`standin-mcp`) is built beside `geese`
 for tests and for trying things with nothing to sign up for.
 [FINDINGS.md](FINDINGS.md) says what each of those showed.

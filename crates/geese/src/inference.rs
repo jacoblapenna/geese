@@ -106,6 +106,13 @@ pub enum Turn {
         /// Whether the tool failed.
         is_error: bool,
     },
+    /// A call it proposed that was not answered by its service, and why.
+    Refused {
+        /// The model's own id for the call.
+        id: String,
+        /// Why, as the service peer's refusal record says it.
+        detail: String,
+    },
 }
 
 /// What a model is shown: the tools it may propose, and everything said
@@ -397,6 +404,19 @@ impl Inference {
                     is_error: carried.is_error,
                 });
             }
+            for carried in &at.refusals {
+                if proposal.proposed(&carried.id).is_none() {
+                    return Err(format!(
+                        "a refusal is carried for the call {:?}, which the proposal followed \
+                         did not propose",
+                        carried.id
+                    ));
+                }
+                round.push(Turn::Refused {
+                    id: carried.id.clone(),
+                    detail: carried.detail.clone(),
+                });
+            }
             rounds.push(round);
             let before = self.asked_before(&proposal.request).await?;
             if before.said != at.said || before.words != at.words {
@@ -545,7 +565,7 @@ impl OpenAi {
         let mut open: Vec<String> = Vec::new();
         let close = |open: &mut Vec<String>, messages: &mut Vec<Value>| {
             // the protocol wants an answer for every call proposed, and
-            // a call that was refused or is still waiting has none
+            // a call the concierge carried nothing for has none
             for id in open.drain(..) {
                 messages.push(json!({
                     "role": "tool",
@@ -594,6 +614,14 @@ impl OpenAi {
                         "role": "tool",
                         "tool_call_id": id,
                         "content": content,
+                    }));
+                }
+                Turn::Refused { id, detail } => {
+                    open.retain(|open| open != id);
+                    messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": id,
+                        "content": format!("This call has no result: {detail}"),
                     }));
                 }
             }
@@ -725,8 +753,9 @@ impl Model for OpenAi {
 /// A model that follows three rules and has no opinions. It is for
 /// tests, and for trying Geese end to end with nothing to download.
 ///
-/// - Shown results, it says what they were and stops.
-/// - Shown a proposal of its own that got no results, it says so and
+/// - Shown what came of the calls it proposed, results or refusals, it
+///   says what they were and stops.
+/// - Shown a proposal of its own that nothing came of, it says so and
 ///   stops.
 /// - Otherwise it proposes the first tool on offer whose name is a word
 ///   of what the user said, with the first JSON object in those words as
@@ -744,13 +773,18 @@ impl Rote {
         let mut answers = Vec::new();
         for turn in conversation.turns.iter().rev() {
             match turn {
-                Turn::Answered { answer, .. } => answers.push(answer_text(answer)),
+                Turn::Answered { answer, .. } => {
+                    answers.push(format!("The tool said: {}", answer_text(answer)));
+                }
+                Turn::Refused { detail, .. } => {
+                    answers.push(format!("A call I proposed has no result: {detail}"));
+                }
                 Turn::Proposed { .. } if answers.is_empty() => {
                     return said("The call I proposed was not run.".to_owned());
                 }
                 Turn::Proposed { .. } => {
                     answers.reverse();
-                    return said(format!("The tool said: {}", answers.join("\n")));
+                    return said(answers.join("\n"));
                 }
                 Turn::User(_) => break,
             }

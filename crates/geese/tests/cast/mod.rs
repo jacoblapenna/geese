@@ -115,6 +115,7 @@ impl Work {
             tools: vec![self.offer()],
             after: None,
             results: vec![],
+            refusals: Vec::new(),
             created_at: now(),
         }
     }

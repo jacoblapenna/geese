@@ -33,9 +33,10 @@ use geese::inference::{
     answer_text,
 };
 use geese::records::{
-    Ask, Call, CarriedResult, InferenceRequest, InferenceResult, OfferedTool, ProposedCall, Record,
-    Ref, Tool, ToolResult,
+    Ask, Call, CarriedRefusal, CarriedResult, InferenceRequest, InferenceResult, OfferedTool,
+    ProposedCall, Record, Ref, Tool, ToolResult,
 };
+use geese::rules::Refusal;
 use geese::watch::{Following, Pace, Watch};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -210,6 +211,7 @@ impl Cast {
             tools: tools.iter().map(|name| offered(name)).collect(),
             after: None,
             results: Vec::new(),
+            refusals: Vec::new(),
             created_at: geese::clock::now(),
         }
     }
@@ -237,6 +239,18 @@ impl Cast {
             after: Some(proposal.clone()),
             results: results.collect(),
             ..first.clone()
+        }
+    }
+
+    /// A refusal of the proposed call `id`, as a request carries it.
+    fn refused(&self, id: &str) -> CarriedRefusal {
+        let record = fastatp::json::to_value(&json!({ "$type": "x" })).unwrap();
+        CarriedRefusal {
+            refusal: Ref::to(self.concierge.did(), Refusal::NSID, id, &record).unwrap(),
+            call: Ref::to(self.concierge.did(), Call::NSID, id, &record).unwrap(),
+            id: id.to_owned(),
+            reason: "blocked".to_owned(),
+            detail: "The user's rules block this tool.".to_owned(),
         }
     }
 
@@ -312,8 +326,10 @@ async fn a_model_is_shown_exactly_what_the_records_say_was_said() {
     let first = cast.first(&["add", "echo"]);
     let asked = cast.ask(&first).await;
     let (one, _) = cast.proposal(&asked).await;
-    // the second call was refused, so only one result is carried
-    let second = cast.next(&first, &one, &[("a", "first answer")]);
+    // the second call was refused, so one result is carried and one
+    // refusal
+    let mut second = cast.next(&first, &one, &[("a", "first answer")]);
+    second.refusals.push(cast.refused("b"));
     let asked = cast.ask(&second).await;
     let (two, _) = cast.proposal(&asked).await;
     let third = cast.next(&first, &two, &[("c", "second answer")]);
@@ -336,6 +352,10 @@ async fn a_model_is_shown_exactly_what_the_records_say_was_said() {
             calls: proposing(&[("a", "echo", "{}"), ("b", "add", r#"{"n": 1}"#)]).calls,
         },
         answered("a", "first answer"),
+        Turn::Refused {
+            id: "b".to_owned(),
+            detail: "The user's rules block this tool.".to_owned(),
+        },
         Turn::Proposed {
             text: Some("One more.".to_owned()),
             calls: proposing(&[("c", "echo", "{}")]).calls,
@@ -343,7 +363,83 @@ async fn a_model_is_shown_exactly_what_the_records_say_was_said() {
         answered("c", "second answer"),
     ];
     assert_eq!(shown[2].turns, expected);
-    assert_eq!(shown[1].turns, expected[..3]);
+    assert_eq!(shown[1].turns, expected[..4]);
+}
+
+#[tokio::test]
+async fn a_refusal_carried_for_a_call_never_proposed_gets_no_proposal() {
+    let cast = Cast::new().await;
+    let _model = cast.start(Rote);
+    let first = cast.first(&["echo"]);
+    let asked = cast.ask(&first).await;
+    let (one, _) = cast.proposal(&asked).await;
+    let mut second = cast.next(&first, &one, &[]);
+    second.refusals.push(cast.refused("call-9"));
+
+    let asked = cast.ask(&second).await;
+
+    let (_, answer) = cast.proposal(&asked).await;
+    assert_eq!(answer.finish, "error");
+    let why = answer.error.unwrap();
+    assert!(
+        why.contains(r#"a refusal is carried for the call "call-9""#),
+        "{why}"
+    );
+}
+
+#[tokio::test]
+async fn the_stand_in_says_what_was_refused() {
+    let cast = Cast::new().await;
+    let _model = cast.start(Rote);
+    let first = cast.first(&["echo"]);
+    let asked = cast.ask(&first).await;
+    let (one, _) = cast.proposal(&asked).await;
+    let mut second = cast.next(&first, &one, &[]);
+    second.refusals.push(cast.refused("call-1"));
+
+    let asked = cast.ask(&second).await;
+
+    let (_, answer) = cast.proposal(&asked).await;
+    assert_eq!(
+        answer.text.as_deref(),
+        Some("A call I proposed has no result: The user's rules block this tool.")
+    );
+}
+
+#[tokio::test]
+async fn a_chat_model_is_told_a_refused_call_has_no_result_and_why() {
+    let server = endpoint(vec![completion(
+        json!({ "content": "I could not." }),
+        "stop",
+    )])
+    .await;
+    let mut model = OpenAi::new(&server.address, "small", patient()).unwrap();
+    let conversation = Conversation {
+        tools: vec![offered("echo")],
+        turns: vec![
+            Turn::User(WORDS.to_owned()),
+            Turn::Proposed {
+                text: None,
+                calls: proposing(&[("x1", "echo", "{}")]).calls,
+            },
+            Turn::Refused {
+                id: "x1".to_owned(),
+                detail: "The user's rules block this tool.".to_owned(),
+            },
+        ],
+    };
+
+    model.propose(&conversation).await.unwrap();
+
+    let asked = server.asked.lock().unwrap();
+    let body = serde_json::from_str::<Value>(&asked[0].1).unwrap();
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(
+        messages[2],
+        json!({ "role": "tool", "tool_call_id": "x1",
+            "content": "This call has no result: The user's rules block this tool." })
+    );
 }
 
 #[tokio::test]
