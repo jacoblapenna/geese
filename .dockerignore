@@ -6,4 +6,5 @@
 !.cargo
 !crates
 !xtask
+!docker
 **/state
