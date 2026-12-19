@@ -369,9 +369,11 @@ that fails the day FastATP closes it.
   capability and refuses everything it asks from then on, but a stream
   it already had open keeps delivering. What ends that stream is the
   reader's WireGuard tunnel being taken down.
-- **Whose limit.** FastATP's. It follows from the same assumption as
-  workaround 5: one gated repo per interface, where evicting a reader
-  always takes its tunnel away.
+- **Whose limit.** FastATP's. Its building blocks assume one gated repo
+  on an interface, as in workaround 5, and there evicting a reader
+  always takes its tunnel away. Geese puts every desk of a peer on one
+  shared interface, so a reader's key comes off only when the last desk
+  that admits it lets it go.
 - **Cost.** With a desk per audience, a peer admitted to two desks on
   one host and evicted from one keeps its tunnel, for the other. If it
   had a stream open on the first desk, it goes on receiving that desk's

@@ -543,8 +543,53 @@ async fn only_a_repo_named_by_a_key_is_watched() {
     let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
 
     let refused = Watch::start("did:web:example.com", wire, None, quick()).unwrap_err();
-
     assert!(matches!(refused, WatchError::NotAKey(did) if did == "did:web:example.com"));
+
+    // a did:key in name only is not one either
+    for not_a_key in ["did:key:", "did:key:zNotAKey"] {
+        let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+        let refused = Watch::start(not_a_key, wire, None, quick()).unwrap_err();
+        assert!(matches!(refused, WatchError::NotAKey(_)), "{not_a_key}");
+    }
+}
+
+#[tokio::test]
+async fn a_pace_that_would_never_pause_or_outruns_its_own_limit_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    let second = Duration::from_secs(1);
+
+    for (first, most) in [(Duration::ZERO, second), (second * 2, second)] {
+        let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+        let refused = Watch::start(desk.did(), wire, None, Pace { first, most }).unwrap_err();
+        assert!(matches!(refused, WatchError::Pace(_)));
+        assert!(refused.to_string().contains("pace"));
+    }
+    // the same wait every time is a pace
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let steady = Pace {
+        first: second,
+        most: second,
+    };
+    assert!(Watch::start(desk.did(), wire, None, steady).is_ok());
+}
+
+#[tokio::test]
+async fn a_place_whose_name_ends_in_new_is_not_its_own_scratch_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, reader) = producer(folder.path()).await;
+    note(&desk, "a", "seen").await;
+    let place = folder.path().join("notes.new");
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let watch = Watch::start(desk.did(), wire, Some(place.clone()), quick()).unwrap();
+    holds(&watch, &["a=seen"]).await;
+    drop(watch);
+
+    // what was kept reads back, and nothing was left beside it
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let watch = Watch::start(desk.did(), wire, Some(place), quick()).unwrap();
+    holds(&watch, &["a=seen"]).await;
+    assert!(!folder.path().join("notes.new.new").exists());
 }
 
 #[tokio::test]

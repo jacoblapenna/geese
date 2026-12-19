@@ -256,7 +256,7 @@ impl Host {
     /// then.
     pub async fn admit(&self, desk: &str, reader: &Reader) -> Result<(), HostError> {
         let handle = self.needed_desk(desk)?;
-        if !reader.did.starts_with("did:key:") {
+        if !identity::is_key(&reader.did) {
             return Err(HostError::NotAKey(reader.did.clone()));
         }
         let _one_at_a_time = self.admitting.lock().await;

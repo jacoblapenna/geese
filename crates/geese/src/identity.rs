@@ -95,6 +95,13 @@ fn create_private(folder: &Path) -> io::Result<()> {
     builder.create(folder)
 }
 
+/// Whether `did` is a `did:key` that names a real public key. Every
+/// Geese peer and every desk is named by one, so anything else is not a
+/// name to act on.
+pub fn is_key(did: &str) -> bool {
+    did.starts_with("did:key:") && fastatp::crypto::decode_did_key(did).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,5 +188,17 @@ mod tests {
         let refused = open(host.path()).await.unwrap_err();
 
         assert!(matches!(refused, OpenError::Identity { .. }), "{refused}");
+    }
+
+    #[test]
+    fn only_a_whole_did_key_is_a_key() {
+        let real = fastatp::crypto::Signer::generate(fastatp::crypto::SIGNING_ALGORITHM).did_key();
+
+        assert!(is_key(&real));
+        assert!(!is_key("did:key:"));
+        assert!(!is_key("did:key:zNotAKey"));
+        assert!(!is_key(&real[..real.len() - 4]));
+        assert!(!is_key("did:web:example.com"));
+        assert!(!is_key(real.trim_start_matches("did:key:")));
     }
 }

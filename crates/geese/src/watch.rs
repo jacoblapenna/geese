@@ -38,6 +38,8 @@ use fastatp::mirror::{FollowStatus, RepoMirror};
 use fastatp::resolver::KeyResolver;
 use fastatp::source::FrameSource;
 use thiserror::Error;
+
+use crate::identity;
 use tokio::sync::{RwLock, RwLockReadGuard, watch};
 use tokio::task::JoinHandle;
 
@@ -48,6 +50,13 @@ pub enum WatchError {
     /// The repo to watch is not named by a key.
     #[error("{0} is not a did:key, and a geese peer is always named by its key")]
     NotAKey(String),
+    /// The pace would have the watch retry without a pause, or wait
+    /// longer at first than it ever may.
+    #[error(
+        "a watch cannot retry at this pace: the first wait ({:?}) has to be more than nothing \
+         and no more than the longest ({:?})", .0.first, .0.most
+    )]
+    Pace(Pace),
     /// The file that keeps the watch's place is there and cannot be used.
     /// The watch does not start without it: starting from nothing would
     /// take whatever state it is shown first, however old.
@@ -64,7 +73,8 @@ pub enum WatchError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pace {
     /// The wait after the first failure, and after any failure that
-    /// follows progress.
+    /// follows progress. Never zero: a watch that cannot reach its
+    /// producer must not ask it again without a pause.
     pub first: Duration,
     /// The longest wait. Each failure without progress doubles the wait
     /// up to this.
@@ -117,8 +127,11 @@ impl Watch {
         keep: Option<PathBuf>,
         pace: Pace,
     ) -> Result<Watch, WatchError> {
-        if !did.starts_with("did:key:") {
+        if !identity::is_key(did) {
             return Err(WatchError::NotAKey(did.to_owned()));
+        }
+        if pace.first.is_zero() || pace.first > pace.most {
+            return Err(WatchError::Pace(pace));
         }
         let mut mirror = RepoMirror::new(did, KeyResolver);
         if let Some(path) = &keep
@@ -325,7 +338,11 @@ async fn keep(path: &Path, held: &FollowStatus) -> std::io::Result<()> {
     if let Some(folder) = path.parent() {
         tokio::fs::create_dir_all(folder).await?;
     }
-    let beside = path.with_extension("new");
+    // the whole name with a suffix, never a changed extension: a place
+    // kept in `a.new` must not be its own scratch file
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".new");
+    let beside = PathBuf::from(beside);
     tokio::fs::write(&beside, saved.to_string()).await?;
     tokio::fs::rename(&beside, path).await
 }
