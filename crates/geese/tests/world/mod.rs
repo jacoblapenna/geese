@@ -23,6 +23,7 @@ use fastatp::server::RepoHandle;
 use geese::archive::Archive;
 use geese::concierge::{Concierge, ConciergeError, STATE_WORKING, Work};
 use geese::custody::{self, Records};
+use geese::dashboard::{Dashboard, ServiceView, Serving, Views};
 use geese::host::{Host, Reader};
 use geese::inference::{Conversation, Inference, Model, ModelError, Proposal};
 use geese::mcp::{Program, Stdio};
@@ -130,7 +131,7 @@ pub struct Cast {
     pub proposals: RepoHandle,
     pub seats: Vec<Seat>,
     /// The user's peer: the pen, and the archive.
-    pub me: User,
+    pub me: Arc<User>,
     /// The user's peer's tunnel key.
     pub user_key: String,
     /// How each running service peer's reading of its calls is going.
@@ -202,7 +203,7 @@ impl Cast {
             model_key: model_reads.wg_public_key,
             proposals,
             seats,
-            me,
+            me: Arc::new(me),
             user_key: user_reads.wg_public_key,
             reading: Mutex::default(),
         }
@@ -282,6 +283,30 @@ impl Cast {
             };
             self.me.set_rules(&seat.name, &rules).await.unwrap();
         }
+    }
+
+    /// The dashboard's interface for the user's peer, served on a
+    /// loopback port, and the address to ask it at.
+    pub async fn dashboard(&self) -> (Serving, String) {
+        let mut watches = self.follow().into_iter();
+        let mut next = || watches.next().unwrap();
+        let (report, requests, proposals) = (next(), next(), next());
+        let services = self.seats.iter().map(|seat| ServiceView {
+            name: seat.name.clone(),
+            work: next(),
+            service: next(),
+        });
+        let views = Views {
+            report,
+            requests,
+            proposals,
+            services: services.collect(),
+        };
+        let dashboard = Dashboard::new(self.me.clone(), views).unwrap();
+        let at = "127.0.0.1:0".parse().unwrap();
+        let serving = geese::dashboard::serve(dashboard, at).await.unwrap();
+        let address = format!("http://{}", serving.at());
+        (serving, address)
     }
 
     /// The user's peer follows every repo of the cast, archiving what

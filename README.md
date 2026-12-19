@@ -116,8 +116,12 @@ is the fifth part: it signs the asks, the rules and each approval,
 follows the other peers, and keeps a proof of every record it reads in
 a folder of its own. A call walks back to the words from that folder
 alone, with every other peer switched off and after the call itself was
-deleted. What is not built yet is the dashboard to ask and approve
-from, and the one command that starts it all. A small MCP server
+deleted. The dashboard's side of the user's peer is built as a small
+JSON interface, served to the machine it runs on and to nothing else:
+ask, take back, sign rules, approve or deny one call, and walk a call
+back. It checks that a request is for its own address and from its own
+page, because loopback is every page open in the browser. What is not
+built yet is the page itself, and the one command that starts it all. A small MCP server
 with harmless tools and no login (`standin-mcp`) is built beside `geese`
 for tests and for trying things with nothing to sign up for.
 [FINDINGS.md](FINDINGS.md) says what each of those showed.
