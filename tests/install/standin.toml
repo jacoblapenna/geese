@@ -13,7 +13,6 @@ serve_port = 2583
 
 [peers]
 user = "me"
-concierge = "concierge"
 
 # the stand-in MCP server: harmless tools and no login
 [server]

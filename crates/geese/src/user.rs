@@ -3,7 +3,8 @@
 //! Everything the user decides is a record this peer signs, in a repo
 //! only it writes:
 //!
-//! - an [`Ask`], in the repo it keeps for the concierge;
+//! - an [`Ask`], in a repo nobody else reads: the concierge is a loop
+//!   in this same peer, told of each ask as it is signed;
 //! - the [`Rules`] for a service and an [`Approval`] of one call, in the
 //!   repo it keeps for that service and no other.
 //!
@@ -17,7 +18,7 @@
 //! two, the record was live, and a peer that read it then may have acted
 //! on it.
 //!
-//! The user's peer also keeps the trail. It follows the concierge, the
+//! The user's peer also keeps the trail. It follows the
 //! model peer and each service peer through an [`Archive`], and files a
 //! proof of its own records there as it signs them. So a call walks back
 //! to the words the user typed from this peer's disk alone
@@ -26,6 +27,7 @@
 //! key and not against this peer's say-so.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use fastatp::lexicon::Lexicon;
 use fastatp::repo::RepoError;
@@ -33,6 +35,7 @@ use fastatp::server::{PeerServerError, RepoHandle};
 use fastatp::source::FrameSource;
 use fastatp::tid::generate_tid;
 use thiserror::Error;
+use tokio::sync::Notify;
 
 use crate::archive::{Archive, ArchiveError};
 use crate::clock;
@@ -108,6 +111,7 @@ struct Seat {
 /// The user's peer. See the [module](self).
 pub struct User {
     asks: RepoHandle,
+    asked: Arc<Notify>,
     archive: Archive,
     seats: BTreeMap<String, Seat>,
     /// Held while a record is signed and filed, and while one is
@@ -141,6 +145,7 @@ impl User {
     pub fn new(asks: RepoHandle, archive: Archive) -> User {
         User {
             asks,
+            asked: Arc::new(Notify::new()),
             archive,
             seats: BTreeMap::new(),
             signing: tokio::sync::Mutex::default(),
@@ -158,6 +163,13 @@ impl User {
         };
         self.seats.insert(name.to_owned(), seat);
         self
+    }
+
+    /// Told each time an ask is signed or taken back: what the loop
+    /// that works on the asks waits on.
+    #[must_use]
+    pub fn asked(&self) -> Arc<Notify> {
+        self.asked.clone()
     }
 
     /// The archive this peer keeps.
@@ -249,7 +261,9 @@ impl User {
             text: words.to_owned(),
             created_at: clock::now(),
         };
-        self.sign(&self.asks, &generate_tid(), &ask).await
+        let signed = self.sign(&self.asks, &generate_tid(), &ask).await;
+        self.asked.notify_one();
+        signed
     }
 
     /// Take an ask back. The concierge stops its work and deletes the
@@ -266,7 +280,9 @@ impl User {
         // not while a record is being signed: one that is put back
         // must not undo this
         let _one_at_a_time = self.signing.lock().await;
-        remove(&self.asks, Ask::NSID, ask.rkey()).await
+        let gone = remove(&self.asks, Ask::NSID, ask.rkey()).await;
+        self.asked.notify_one();
+        gone
     }
 
     /// Sign the rules for a service: which tools may run, which need the

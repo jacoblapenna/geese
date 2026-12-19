@@ -1,9 +1,8 @@
 //! One peer's repos, and who may read each.
 //!
 //! Reading is granted for a whole repo, never for one record. So a peer
-//! keeps a repo for every audience it has: the concierge keeps one for
-//! each service it asks for work, the user keeps one for each service
-//! they set rules for. Geese calls such a repo a **desk**. Each desk has
+//! keeps a repo for every audience it has: the user's peer keeps one for
+//! the calls to each service and another for that service's rules. Geese calls such a repo a **desk**. Each desk has
 //! a key of its own, minted when the desk is first opened and kept in the
 //! peer's state folder, and a list of readers that is itself a set of
 //! signed records in the desk.
@@ -70,7 +69,7 @@ pub enum HostError {
     /// A desk was named with something other than lower-case letters,
     /// digits and hyphens.
     #[error(
-        "{0:?} is not a desk name: use 1 to 64 lower-case letters, digits and hyphens, \
+        "{0:?} is not a desk name: use 1 to 80 lower-case letters, digits and hyphens, \
          starting with a letter or digit"
     )]
     DeskName(String),
@@ -455,7 +454,8 @@ async fn open_repo(state: &Path) -> Result<Repo, HostError> {
 /// folder and reads the same everywhere.
 fn is_desk_name(name: &str) -> bool {
     let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
-    (1..=64).contains(&name.len())
+    // a peer's name, which is 64 at most, and a word before it
+    (1..=80).contains(&name.len())
         && name.starts_with(plain)
         && name.chars().all(|c| plain(c) || c == '-')
 }

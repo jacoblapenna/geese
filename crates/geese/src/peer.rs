@@ -10,29 +10,33 @@
 //! 3. **Admit** to each desk exactly the peers that role lets read it,
 //!    and evict any reader the config no longer explains.
 //! 4. **Reach** the peers this one reads from, and watch their desks.
-//! 5. **Do the role's work**: the concierge, a model peer's inference,
-//!    a service peer's MCP server, or the user's pen, archive and
-//!    dashboard.
+//! 5. **Do the role's work**: a model peer's inference, a service
+//!    peer's MCP server, or the user's pen, archive, dashboard and
+//!    concierge.
 //!
-//! Who reads which desk is fixed here and is the same in every install.
-//! A desk is named for the peer it is for:
+//! There is no concierge peer. The concierge is a loop inside the
+//! user's peer: it reads what the user asked where it is kept, asks the
+//! model, and writes the calls. A model peer and a service peer read
+//! from the user's peer and from nobody else.
 //!
-//! | Peer      | Desk            | Holds                         | Read by            |
-//! |-----------|-----------------|-------------------------------|--------------------|
-//! | user      | the concierge's | what the user asks            | concierge          |
-//! | user      | each service's  | its rules and approvals       | that service       |
-//! | concierge | the user's      | how each ask stands           | user               |
-//! | concierge | the model's     | requests to the model         | model, user        |
-//! | concierge | each service's  | calls to that service         | that service, user |
-//! | model     | `proposals`     | what the model proposed       | concierge, user    |
-//! | service   | `service`       | its tools, answers and status | concierge, user    |
+//! Who reads which desk is fixed here and is the same in every install:
+//!
+//! | Peer    | Desk              | Holds                         | Read by      |
+//! |---------|-------------------|-------------------------------|--------------|
+//! | user    | `asks`            | what the user asks            | nobody else  |
+//! | user    | `report`          | how each ask stands           | nobody else  |
+//! | user    | `requests-<name>` | requests to that model        | that model   |
+//! | user    | `rules-<name>`    | a service's rules, approvals  | that service |
+//! | user    | `calls-<name>`    | calls to that service         | that service |
+//! | model   | `proposals`       | what the model proposed       | user         |
+//! | service | `service`         | its tools, answers and status | user         |
 //!
 //! A service peer whose MCP server needs a credential also serves a
 //! page of its own ([`login`](crate::login)) and stands by, offering no
 //! tools, until what the server needs has been typed there.
 //!
-//! The user's peer reads everything, to keep the trail. Nothing reads
-//! a desk it has no row for.
+//! Every repo is private to a pair of peers, or to the user's peer
+//! alone. No service can see that another one is there.
 //!
 //! How one peer's repos are read from another is the [`Ground`] the
 //! peer stands on. A running peer stands on its tunnel
@@ -58,9 +62,33 @@ use crate::inference::{Inference, InferenceError, ModelError, OpenAi, Rote};
 use crate::login::{self, LoginError, Secrets};
 use crate::mcp::{McpError, Program, Stdio};
 use crate::service::{self, Service, ServiceError};
+use crate::shelf::Shelf;
 use crate::tunnel::{self, TunnelError};
 use crate::user::{User, UserError};
 use crate::watch::{Pace, Watch, WatchError};
+
+/// The desk the user's peer keeps what the user asks in.
+pub const ASKS: &str = "asks";
+/// The desk the user's peer says how each ask stands in.
+pub const REPORT: &str = "report";
+
+/// The desk the user's peer keeps its requests to the model `name` in.
+#[must_use]
+pub fn requests_desk(name: &str) -> String {
+    format!("requests-{name}")
+}
+
+/// The desk the user's peer keeps the rules for the service `name` in.
+#[must_use]
+pub fn rules_desk(name: &str) -> String {
+    format!("rules-{name}")
+}
+
+/// The desk the user's peer keeps its calls to the service `name` in.
+#[must_use]
+pub fn calls_desk(name: &str) -> String {
+    format!("calls-{name}")
+}
 
 /// The desk a model peer keeps.
 pub const PROPOSALS: &str = "proposals";
@@ -312,17 +340,22 @@ impl Peer {
     ///
     /// When a desk cannot be opened or the card cannot be written.
     pub async fn open(config: Config, host: Arc<Host>) -> Result<Peer, PeerError> {
-        let desks: Vec<&str> = match &config.role {
-            // the user asks the concierge and rules each service, and
-            // has nothing to say to the model
-            Role::User { model, .. } => {
-                let mut desks = config.role.peers();
-                desks.retain(|peer| peer != model);
+        let desks: Vec<String> = match &config.role {
+            // the user's peer is the concierge too: it keeps the asks
+            // and how each stands for itself alone, a repo of requests
+            // for the model, and for each service one repo of rules
+            // and one of calls
+            Role::User {
+                model, services, ..
+            } => {
+                let mut desks = vec![ASKS.to_owned(), REPORT.to_owned(), requests_desk(model)];
+                for service in services {
+                    desks.extend([rules_desk(service), calls_desk(service)]);
+                }
                 desks
             }
-            Role::Concierge { .. } => config.role.peers(),
-            Role::Model { .. } => vec![PROPOSALS],
-            Role::Service { .. } => vec![SERVICE],
+            Role::Model { .. } => vec![PROPOSALS.to_owned()],
+            Role::Service { .. } => vec![SERVICE.to_owned()],
         };
         let mut card = Card {
             name: config.name.clone(),
@@ -336,7 +369,7 @@ impl Peer {
         // a desk kept from an earlier config, for a peer this one no
         // longer names, is read by nobody from here on
         for kept in host.desks().into_keys() {
-            if desks.contains(&kept.as_str()) {
+            if desks.contains(&kept) {
                 continue;
             }
             for reader in host.readers(&kept).await? {
@@ -344,8 +377,8 @@ impl Peer {
             }
         }
         for desk in desks {
-            let did = host.desk(desk).await?.did().to_owned();
-            card.desks.insert(desk.to_owned(), did);
+            let did = host.desk(&desk).await?.did().to_owned();
+            card.desks.insert(desk, did);
         }
         let cards = Cards::new(&config.cards, &config.state);
         cards.write(&card)?;
@@ -382,70 +415,57 @@ impl Peer {
         let me = self.config.name.as_str();
         let work = match &self.config.role {
             Role::User {
-                concierge,
                 model,
                 services,
                 listen,
                 archive,
+                rounds,
+                starting_within,
             } => {
-                let mut wanted = vec![me, model.as_str()];
-                wanted.extend(services.iter().map(String::as_str));
-                let concierge = self
-                    .meet(concierge, "concierge", &wanted, tempo, &say)
-                    .await?;
                 let model = self.meet(model, "model", &[PROPOSALS], tempo, &say).await?;
-                let asks = self.desk(&concierge.name, &[&concierge]).await?;
-                let mut user = User::new(asks, Archive::open(archive)?);
+                // read by this peer alone: what the user asked, and
+                // how the work on each ask stands
+                let asks = self.desk(ASKS, &[]).await?;
+                let report = self.desk(REPORT, &[]).await?;
+                let named = requests_desk(&model.name);
+                let requests = self.desk(&named, &[&model]).await?;
+                let archive = Archive::open(archive)?;
+                let mut user = User::new(asks.clone(), archive.clone());
                 let mut seats = Vec::new();
                 for name in services {
                     let service = self.meet(name, "service", &[SERVICE], tempo, &say).await?;
-                    let control = self.desk(name, &[&service]).await?;
+                    let control = self.desk(&rules_desk(name), &[&service]).await?;
+                    let calls = self.desk(&calls_desk(name), &[&service]).await?;
                     user = user.with_service(name, control, desk_of(&service, SERVICE));
-                    seats.push(service);
+                    seats.push((service, calls));
                 }
+                let asked = user.asked();
+                // the loop that works on the asks: the concierge. It
+                // reads this peer's own repos where they are kept, and
+                // files what it writes in the same archive
+                let own = |desk: &RepoHandle| Shelf::Own(desk.clone(), asked.clone());
+                let proposals = self.watch(ground, &model, PROPOSALS, tempo)?;
+                let mut concierge =
+                    Concierge::new(own(&asks), report.clone(), requests.clone(), proposals);
+                concierge = concierge.filing(archive);
                 let follow = |card: &Card, desk: &str| -> Result<Watch, PeerError> {
                     let did = desk_of(card, desk);
                     Ok(user.follow(did, ground.source(card, did)?, tempo.pace)?)
                 };
                 let mut views = Views {
-                    report: follow(&concierge, me)?,
-                    requests: follow(&concierge, &model.name)?,
+                    report: own(&report),
+                    requests: own(&requests),
                     proposals: follow(&model, PROPOSALS)?,
                     services: Vec::new(),
                 };
-                for service in &seats {
+                for (service, calls) in seats {
                     views.services.push(ServiceView {
                         name: service.name.clone(),
-                        work: follow(&concierge, &service.name)?,
-                        service: follow(service, SERVICE)?,
+                        work: own(&calls),
+                        service: follow(&service, SERVICE)?,
                     });
-                }
-                let page = Dashboard::new(Arc::new(user), views)?;
-                let serving = dashboard::serve(page, *listen).await?;
-                say(&format!("the dashboard is at http://{}", serving.at()));
-                dashboard = Some(serving);
-                // the pen writes when the page asks: nothing here ends
-                tokio::spawn(std::future::pending())
-            }
-            Role::Concierge {
-                user,
-                model,
-                services,
-                rounds,
-                starting_within,
-            } => {
-                let user = self.meet(user, "user", &[me], tempo, &say).await?;
-                let model = self.meet(model, "model", &[PROPOSALS], tempo, &say).await?;
-                let report = self.desk(&user.name, &[&user]).await?;
-                let requests = self.desk(&model.name, &[&model, &user]).await?;
-                let asks = self.watch(ground, &user, me, tempo)?;
-                let proposals = self.watch(ground, &model, PROPOSALS, tempo)?;
-                let mut concierge = Concierge::new(asks, report, requests, proposals);
-                for name in services {
-                    let service = self.meet(name, "service", &[SERVICE], tempo, &say).await?;
-                    let work = self.desk(name, &[&service, &user]).await?;
                     let watch = self.watch(ground, &service, SERVICE, tempo)?;
-                    concierge = concierge.with_service(name, work, watch);
+                    concierge = concierge.with_service(&service.name, calls, watch);
                 }
                 if let Some(rounds) = rounds {
                     concierge = concierge.with_rounds(*rounds);
@@ -453,19 +473,17 @@ impl Peer {
                 if let Some(age) = starting_within {
                     concierge = concierge.starting_within(*age);
                 }
+                let page = Dashboard::new(Arc::new(user), views)?;
+                let serving = dashboard::serve(page, *listen).await?;
+                say(&format!("the dashboard is at http://{}", serving.at()));
+                dashboard = Some(serving);
                 tokio::spawn(async move { PeerError::from(concierge.run().await) })
             }
-            Role::Model {
-                user,
-                concierge,
-                model,
-            } => {
-                let user = self.meet(user, "user", &[], tempo, &say).await?;
-                let concierge = self
-                    .meet(concierge, "concierge", &[me], tempo, &say)
-                    .await?;
-                let desk = self.desk(PROPOSALS, &[&concierge, &user]).await?;
-                let requests = self.watch(ground, &concierge, me, tempo)?;
+            Role::Model { user, model } => {
+                let reads = requests_desk(me);
+                let user = self.meet(user, "user", &[&reads], tempo, &say).await?;
+                let desk = self.desk(PROPOSALS, &[&user]).await?;
+                let requests = self.watch(ground, &user, &reads, tempo)?;
                 match model {
                     ModelConfig::Rote => {
                         let inference = Inference::new(desk, Rote, requests);
@@ -479,19 +497,17 @@ impl Peer {
             }
             Role::Service {
                 user,
-                concierge,
                 server,
                 login,
             } => {
-                let user = self.meet(user, "user", &[me], tempo, &say).await?;
-                let concierge = self
-                    .meet(concierge, "concierge", &[me], tempo, &say)
-                    .await?;
-                let desk = self.desk(SERVICE, &[&concierge, &user]).await?;
-                let calls = self.watch(ground, &concierge, me, tempo)?;
+                let (rules, reads) = (rules_desk(me), calls_desk(me));
+                let wanted = [rules.as_str(), reads.as_str()];
+                let user = self.meet(user, "user", &wanted, tempo, &say).await?;
+                let desk = self.desk(SERVICE, &[&user]).await?;
+                let calls = self.watch(ground, &user, &reads, tempo)?;
                 // the user's rules are kept whole on this peer's disk,
                 // so they still hold when the user cannot be reached
-                let did = desk_of(&user, me);
+                let did = desk_of(&user, &rules);
                 let folder = self.config.state.join(CONTROL);
                 let source = ground.source(&user, did)?;
                 let control = Watch::start_frozen(did, source, &folder, tempo.pace)?;

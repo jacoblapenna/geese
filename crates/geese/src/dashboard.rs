@@ -50,7 +50,6 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use fastatp::lexicon::Lexicon;
-use fastatp::mirror::RepoMirror;
 use fastatp::server::RepoHandle;
 use serde_json::{Value, json};
 use thiserror::Error;
@@ -64,6 +63,7 @@ use crate::login;
 use crate::records::{Ask, Call, InferenceRequest, InferenceResult, Record, Ref, Tool, ToolResult};
 use crate::rules::{Approval, Caller, MODE_ASK, RULES_KEY, Refusal, Rules, ToolRule};
 use crate::service::{STATUS_KEY, Status};
+use crate::shelf::{Shelf, held};
 use crate::user::{User, UserError};
 use crate::watch::Watch;
 
@@ -99,19 +99,21 @@ pub enum DashboardError {
 pub struct ServiceView {
     /// The operator's name for the service.
     pub name: String,
-    /// The repo the concierge keeps for it: the calls.
-    pub work: Watch,
+    /// The repo this peer keeps for it: the calls.
+    pub work: Shelf,
     /// The service peer's own repo: its tools, results and refusals.
     pub service: Watch,
 }
 
-/// The repos the user's peer follows, which the dashboard shows.
+/// The repos the dashboard shows, beside the user's own: the ones the
+/// loop that works for the user writes, and the ones the other peers
+/// keep.
 #[derive(Debug)]
 pub struct Views {
-    /// The repo the concierge keeps for the user: how each ask stands.
-    pub report: Watch,
-    /// The repo the concierge keeps for the model: its requests.
-    pub requests: Watch,
+    /// Where the loop says how each ask stands.
+    pub report: Shelf,
+    /// The repo kept for the model: the requests to it.
+    pub requests: Shelf,
     /// The model peer's own repo: its proposals.
     pub proposals: Watch,
     /// One for each service.
@@ -120,8 +122,8 @@ pub struct Views {
 
 struct Inner {
     user: Arc<User>,
-    report: Watch,
-    requests: Watch,
+    report: Shelf,
+    requests: Shelf,
     proposals: Watch,
     services: BTreeMap<String, ServiceView>,
 }
@@ -245,22 +247,6 @@ fn done(body: &Value) -> Answer {
 
 fn named(named: &Ref) -> Value {
     json!({ "uri": named.uri, "cid": named.cid })
-}
-
-/// Every record of one kind a verified copy holds, with the ref to each.
-/// A record that is not what its collection says is passed over.
-fn held<R: Record>(copy: &RepoMirror) -> Vec<(Ref, R)> {
-    let prefix = format!("{}/", R::NSID);
-    let read = copy.entries().iter().filter_map(|(path, cid)| {
-        let rkey = path.strip_prefix(&prefix)?;
-        let record = copy.get_record(R::NSID, rkey).ok()??;
-        let named = Ref {
-            uri: format!("at://{}/{path}", copy.did()),
-            cid: cid.to_string(),
-        };
-        Some((named, R::read(&record).ok()?))
-    });
-    read.collect()
 }
 
 /// Every record of one kind in a repo of the user's own.
@@ -431,14 +417,13 @@ impl Dashboard {
     async fn seen(&self, view: &ServiceView) -> Option<Seen> {
         let user = &self.0.user;
         let control = user.control(&view.name)?;
-        let (calls, caller) = {
-            let work = view.work.read().await;
-            (held::<Call>(&work), work.did().to_owned())
-        };
+        let calls = view.work.held::<Call>().await;
+        let caller = view.work.did().to_owned();
         let service = view.service.read().await;
+        let service = &*service;
         let keyed = |named: &Ref| named.rkey().to_owned();
-        let results = held::<ToolResult>(&service);
-        let refusals = held::<Refusal>(&service);
+        let results = held::<ToolResult>(service);
+        let refusals = held::<Refusal>(service);
         let status = service.get_record(Status::NSID, STATUS_KEY).ok().flatten();
         let approvals = own::<Approval>(control).await;
         let rules = own::<Rules>(control).await;
@@ -452,7 +437,7 @@ impl Dashboard {
                 .into_iter()
                 .map(|(at, r)| (keyed(&at), r))
                 .collect(),
-            tools: held::<Tool>(&service)
+            tools: held::<Tool>(service)
                 .into_iter()
                 .map(|(_, tool)| tool)
                 .collect(),
@@ -470,7 +455,7 @@ impl Dashboard {
                 .service
                 .following()
                 .trouble
-                .or(view.work.following().trouble),
+                .or_else(|| view.work.following().and_then(|work| work.trouble)),
         })
     }
 
@@ -482,16 +467,15 @@ impl Dashboard {
             seen.extend(self.seen(view).await);
         }
         let works: HashMap<String, Work> = {
-            let report = inner.report.read().await;
-            let works = held::<Work>(&report).into_iter();
+            let works = inner.report.held::<Work>().await.into_iter();
             works
                 .map(|(at, work)| (at.rkey().to_owned(), work))
                 .collect()
         };
-        let requests = held::<InferenceRequest>(&*inner.requests.read().await);
+        let requests = inner.requests.held::<InferenceRequest>().await;
         let proposals: HashMap<String, (Ref, InferenceResult)> = {
             let proposals = inner.proposals.read().await;
-            let proposals = held::<InferenceResult>(&proposals).into_iter();
+            let proposals = held::<InferenceResult>(&*proposals).into_iter();
             proposals
                 .map(|(at, said)| (at.rkey().to_owned(), (at, said)))
                 .collect()
@@ -557,10 +541,6 @@ impl Dashboard {
         json!({
             "asks": asks,
             "services": seen.iter().map(Seen::service).collect::<Vec<_>>(),
-            "concierge": {
-                "report": reading(&inner.report),
-                "requests": reading(&inner.requests),
-            },
             "model": reading(&inner.proposals),
             "archive": {
                 "repos": usage.collect::<Vec<_>>(),
@@ -646,7 +626,7 @@ impl Dashboard {
         };
         // a signature is for a call the user's peer has itself read,
         // exactly as named: never for an address a page made up
-        let read = held::<Call>(&*view.work.read().await);
+        let read = view.work.held::<Call>().await;
         if !read.iter().any(|(at, _)| at == &call) {
             let why = "no such call is waiting: it may have been taken back, or have changed";
             return Err(Refused::new(StatusCode::NOT_FOUND, why));

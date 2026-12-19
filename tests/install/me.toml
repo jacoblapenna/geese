@@ -12,7 +12,6 @@ endpoint = "me:51820"
 serve_port = 2583
 
 [peers]
-concierge = "concierge"
 model = "model"
 services = ["standin"]
 

@@ -1,8 +1,8 @@
 //! Geese: a self-hosted personal assistant built on FastATP.
 //!
 //! Every peer in an install runs this one crate, as the one `geese` binary:
-//! the user's own peer, the concierge, a service peer in front of each MCP
-//! server, and a model peer. What a process is comes from its configuration.
+//! the user's own peer (which is the concierge too), a service peer in
+//! front of each MCP server, and a model peer. What a process is comes from its configuration.
 //!
 //! The rules the design keeps are in `AGENTS.md` at the root of the
 //! repository. The short form: a model only proposes, a tool call is a
@@ -26,6 +26,7 @@ pub mod records;
 pub mod rules;
 pub mod serve;
 pub mod service;
+pub mod shelf;
 pub mod tunnel;
 pub mod user;
 pub mod watch;

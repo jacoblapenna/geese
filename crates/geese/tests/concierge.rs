@@ -170,10 +170,7 @@ async fn an_ask_taken_back_stops_and_its_waiting_call_is_deleted() {
     let ask = cast.ask(WORDS).await;
     let (call, _) = cast.first_call(0).await;
 
-    cast.asks
-        .delete_record(Ask::NSID, ask.rkey())
-        .await
-        .unwrap();
+    assert!(cast.me.take_back(&ask).await.unwrap());
 
     let work = cast.ended(&ask).await;
     assert_eq!(work.state, STATE_STOPPED);

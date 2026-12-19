@@ -1,4 +1,4 @@
-//! The whole cast for tests: the user's peer, the concierge, a model
+//! The whole cast for tests: the user's peer (the concierge too), a model
 //! peer and service peers, each a real [`Host`] with real keys, reading
 //! one another through FastATP's own doorman.
 
@@ -30,6 +30,7 @@ use geese::mcp::{Program, Stdio};
 use geese::records::{Call, InferenceRequest, InferenceResult, ProposedCall, Record, Ref};
 use geese::rules::{Caller, MODE_BLOCK, Rules, ToolRule};
 use geese::service::Service;
+use geese::shelf::Shelf;
 use geese::user::User;
 use geese::watch::{Following, Pace, Watch};
 use tokio::task::JoinHandle;
@@ -101,13 +102,13 @@ impl<E> Drop for Running<E> {
     }
 }
 
-/// One service peer, and the repo each of the other two keeps for it.
+/// One service peer, and the two repos the user's peer keeps for it.
 pub struct Seat {
     pub name: String,
     pub host: Host,
     /// The user's rules and approvals for this service.
     pub control: RepoHandle,
-    /// The concierge's calls to this service.
+    /// The calls to this service.
     pub work: RepoHandle,
     /// The service peer's own repo.
     pub desk: RepoHandle,
@@ -119,9 +120,6 @@ pub struct Cast {
     pub user: Host,
     /// Where the user asks.
     pub asks: RepoHandle,
-    pub concierge: Host,
-    /// The concierge's tunnel key.
-    pub key: String,
     /// Where the concierge says how each ask stands.
     pub report: RepoHandle,
     /// Where the concierge asks the model.
@@ -155,31 +153,26 @@ impl Cast {
     pub async fn new(services: &[&str]) -> Cast {
         let folder = tempfile::tempdir().unwrap();
         let (user, user_reads) = open(&folder, "user").await;
-        let (concierge, concierge_reads) = open(&folder, "concierge").await;
         let (model, model_reads) = open(&folder, "model").await;
-        let asks = user.desk("concierge").await.unwrap();
-        user.admit("concierge", &concierge_reads).await.unwrap();
-        let report = concierge.desk("user").await.unwrap();
-        concierge.admit("user", &user_reads).await.unwrap();
-        let requests = concierge.desk("model").await.unwrap();
-        concierge.admit("model", &model_reads).await.unwrap();
-        // the user's peer reads everything, to keep the trail
-        concierge.admit("model", &user_reads).await.unwrap();
+        // the user's peer is the concierge: it keeps the asks and how
+        // each stands for itself, and a repo for each peer it works with
+        let asks = user.desk("asks").await.unwrap();
+        let report = user.desk("report").await.unwrap();
+        let requests = user.desk("requests-model").await.unwrap();
+        user.admit("requests-model", &model_reads).await.unwrap();
         let proposals = model.desk("proposals").await.unwrap();
-        model.admit("proposals", &concierge_reads).await.unwrap();
         model.admit("proposals", &user_reads).await.unwrap();
         let archive = Archive::open(&folder.path().join("archive")).unwrap();
         let mut me = User::new(asks.clone(), archive);
         let mut seats = Vec::new();
         for name in services {
             let (host, reads) = open(&folder, name).await;
-            let control = user.desk(name).await.unwrap();
-            user.admit(name, &reads).await.unwrap();
-            let work = concierge.desk(name).await.unwrap();
-            concierge.admit(name, &reads).await.unwrap();
-            concierge.admit(name, &user_reads).await.unwrap();
+            let (rules, calls) = (format!("rules-{name}"), format!("calls-{name}"));
+            let control = user.desk(&rules).await.unwrap();
+            user.admit(&rules, &reads).await.unwrap();
+            let work = user.desk(&calls).await.unwrap();
+            user.admit(&calls, &reads).await.unwrap();
             let desk = host.desk("service").await.unwrap();
-            host.admit("service", &concierge_reads).await.unwrap();
             host.admit("service", &user_reads).await.unwrap();
             me = me.with_service(name, control.clone(), desk.did());
             seats.push(Seat {
@@ -195,8 +188,6 @@ impl Cast {
             folder,
             user,
             asks,
-            concierge,
-            key: concierge_reads.wg_public_key,
             report,
             requests,
             model,
@@ -209,18 +200,26 @@ impl Cast {
         }
     }
 
-    /// The concierge, reading every repo afresh.
+    /// One of the user's peer's own repos, as the loop and the page
+    /// read it.
+    pub fn own(&self, desk: &RepoHandle) -> Shelf {
+        Shelf::Own(desk.clone(), self.me.asked())
+    }
+
+    /// The concierge, reading every repo afresh. It files what it
+    /// writes in the user's archive, as it does in the user's peer.
     pub fn concierge(&self) -> Concierge {
         let watch = |host: &Host, did: &str| {
-            let (wire, _) = Wire::new(host, &self.key, did);
+            let (wire, _) = Wire::new(host, &self.user_key, did);
             Watch::start(did, wire, None, quick()).unwrap()
         };
         let mut concierge = Concierge::new(
-            watch(&self.user, self.asks.did()),
+            self.own(&self.asks),
             self.report.clone(),
             self.requests.clone(),
             watch(&self.model, self.proposals.did()),
         );
+        concierge = concierge.filing(self.me.archive().clone());
         for seat in &self.seats {
             let service = watch(&seat.host, seat.desk.did());
             concierge = concierge.with_service(&seat.name, seat.work.clone(), service);
@@ -238,7 +237,7 @@ impl Cast {
         &self,
         model: impl Model + 'static,
     ) -> Running<geese::inference::InferenceError> {
-        let (wire, _) = Wire::new(&self.concierge, &self.model_key, self.requests.did());
+        let (wire, _) = Wire::new(&self.user, &self.model_key, self.requests.did());
         let requests = Watch::start(self.requests.did(), wire, None, quick()).unwrap();
         Running(tokio::spawn(
             Inference::new(self.proposals.clone(), model, requests).run(),
@@ -249,7 +248,7 @@ impl Cast {
     pub async fn start_services(&self) -> Vec<Running<geese::service::ServiceError>> {
         let mut running = Vec::new();
         for seat in &self.seats {
-            let (wire, _) = Wire::new(&self.concierge, &seat.key, seat.work.did());
+            let (wire, _) = Wire::new(&self.user, &seat.key, seat.work.did());
             let calls = Watch::start(seat.work.did(), wire, None, quick()).unwrap();
             self.reading.lock().unwrap().push(calls.changes());
             let (wire, _) = Wire::new(&self.user, &seat.key, seat.control.did());
@@ -288,20 +287,8 @@ impl Cast {
     /// The dashboard's interface for the user's peer, served on a
     /// loopback port, and the address to ask it at.
     pub async fn dashboard(&self) -> (Serving, String) {
-        let mut watches = self.follow().into_iter();
-        let mut next = || watches.next().unwrap();
-        let (report, requests, proposals) = (next(), next(), next());
-        let services = self.seats.iter().map(|seat| ServiceView {
-            name: seat.name.clone(),
-            work: next(),
-            service: next(),
-        });
-        let views = Views {
-            report,
-            requests,
-            proposals,
-            services: services.collect(),
-        };
+        let names: Vec<&str> = self.seats.iter().map(|seat| seat.name.as_str()).collect();
+        let views = self.views(&names);
         let dashboard = Dashboard::new(self.me.clone(), views).unwrap();
         let at = "127.0.0.1:0".parse().unwrap();
         let serving = geese::dashboard::serve(dashboard, at).await.unwrap();
@@ -309,16 +296,34 @@ impl Cast {
         (serving, address)
     }
 
-    /// The user's peer follows every repo of the cast, archiving what
-    /// it reads. The watches live as long as what is returned.
+    /// What the dashboard shows: the user's peer's own repos, read
+    /// where they are kept, and the other peers' repos, followed. A
+    /// service is shown under each of `names`, in the cast's order.
+    pub fn views(&self, names: &[&str]) -> Views {
+        let mut watches = self.follow().into_iter();
+        let mut next = || watches.next().unwrap();
+        let proposals = next();
+        let seats = names.iter().zip(&self.seats);
+        let services = seats.map(|(name, seat)| ServiceView {
+            name: (*name).to_owned(),
+            work: self.own(&seat.work),
+            service: next(),
+        });
+        Views {
+            report: self.own(&self.report),
+            requests: self.own(&self.requests),
+            proposals,
+            services: services.collect(),
+        }
+    }
+
+    /// The user's peer follows every repo another peer keeps,
+    /// archiving what it reads: the model's, then each service's. The
+    /// watches live as long as what is returned.
     pub fn follow(&self) -> Vec<Watch> {
-        let mut repos = vec![
-            (&self.concierge, &self.report),
-            (&self.concierge, &self.requests),
-            (&self.model, &self.proposals),
-        ];
+        let mut repos = vec![(&self.model, &self.proposals)];
         for seat in &self.seats {
-            repos.extend([(&self.concierge, &seat.work), (&seat.host, &seat.desk)]);
+            repos.push((&seat.host, &seat.desk));
         }
         let follow = repos.into_iter().map(|(host, repo)| {
             let (wire, _) = Wire::new(host, &self.user_key, repo.did());

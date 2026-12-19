@@ -65,11 +65,7 @@
   );
   const peers = $derived(
     held
-      ? [
-          { name: 'Concierge', reading: held.concierge.report },
-          { name: 'Model', reading: held.model },
-        ]
-      : [],
+? [{ name: 'Model', reading: held.model }] : [],
   );
   const kept = $derived((held?.archive.repos ?? []).reduce((sum, repo) => sum + repo.bytes, 0));
 

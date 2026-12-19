@@ -63,12 +63,12 @@ ask() {
 compose down --volumes --remove-orphans >/dev/null 2>&1 || true
 compose up --build --detach
 
-echo "1. four peers, started from four config files, find one another"
+echo "1. three peers, started from three config files, find one another"
 until_state "the service's tools" \
     '.services[0] | select(.name == "standin" and (.tools | length) == 6) | .did' 180 >/dev/null
 
 echo "2. the dashboard answers on the user's own machine and nowhere else"
-if compose exec -T concierge curl -sS --max-time 5 http://me:8080/api/state >/dev/null 2>&1; then
+if compose exec -T model curl -sS --max-time 5 http://me:8080/api/state >/dev/null 2>&1; then
     echo "FAILED: the dashboard answered another machine"
     exit 1
 fi
