@@ -62,6 +62,7 @@ fn proposal() -> InferenceResult {
             arguments: r#"{"a": 2, "b": 2.0}"#.to_owned(),
         }],
         finish: FINISH_CALLS.to_owned(),
+        error: None,
         created_at: WHEN.to_owned(),
     }
 }
@@ -128,10 +129,12 @@ fn every_type_has_a_lexicon_anyone_can_check_a_record_against() {
     }
     // a tool is kept under a key made from its name and a result under
     // one made from its call; everything else under a TID
-    assert_eq!(docs[1]["defs"]["main"]["key"], "any");
-    assert_eq!(docs[5]["defs"]["main"]["key"], "any");
+    // and a proposal under one made from its request
+    for keyed in [1, 3, 5] {
+        assert_eq!(docs[keyed]["defs"]["main"]["key"], "any");
+    }
     for (at, doc) in docs.iter().enumerate() {
-        if at != 1 && at != 5 {
+        if ![1, 3, 5].contains(&at) {
             assert_eq!(doc["defs"]["main"]["key"], "tid", "{}", RECORDS[at]);
         }
     }
@@ -376,6 +379,7 @@ fn results_are_carried_only_after_a_proposal() {
     let carried = CarriedResult {
         result: named(ToolResult::NSID, "x"),
         call: named(Call::NSID, "c"),
+        id: "call-1".to_owned(),
         answer: r#"{"content": []}"#.to_owned(),
         is_error: false,
     };
@@ -477,6 +481,7 @@ fn carrying(result: Ref, call: Ref, answer: &str, is_error: bool) -> InferenceRe
     followed.results.push(CarriedResult {
         result,
         call,
+        id: "call-1".to_owned(),
         answer: answer.to_owned(),
         is_error,
     });

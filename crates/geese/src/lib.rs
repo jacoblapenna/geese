@@ -13,6 +13,7 @@ pub mod clock;
 pub mod custody;
 pub mod host;
 pub mod identity;
+pub mod inference;
 pub mod mcp;
 pub mod records;
 pub mod rules;

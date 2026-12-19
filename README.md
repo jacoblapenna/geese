@@ -98,9 +98,14 @@ said whole), and the service peer itself: it publishes a server's tools
 as records, runs a call only when the user's rules as they stand allow
 it, and ends every call it decides in one signed record, a result or a
 refusal. Change `allow` to `block` in the rules, or delete them, and the
-next call is refused. A small MCP server with harmless tools and no login
-(`standin-mcp`) is built beside `geese` for tests and for trying things
-with nothing to sign up for.
+next call is refused. The model peer is built the same way: it reads
+requests from the concierge's repo, shows the model the conversation as
+the records hold it, and writes the model's proposal as a signed record
+that runs nothing. It speaks to any endpoint with the chat completions
+protocol, a local model served by Ollama or llama.cpp included, and to a
+rule-following stand-in that needs no model at all. A small MCP server
+with harmless tools and no login (`standin-mcp`) is built beside `geese`
+for tests and for trying things with nothing to sign up for.
 [FINDINGS.md](FINDINGS.md) says what each of those showed.
 
 One thing does run end to end, in containers: three peers on a real
@@ -114,6 +119,15 @@ tests/tunnel/run.sh
 It needs Docker with Compose and a Linux kernel with WireGuard. The
 containers, their network and their volume are removed when it is done;
 the image it built stays in Docker.
+
+To see whether a model you run proposes tool calls, before any peer is
+put in front of it, ask it by hand. The endpoint and the model are yours
+to name; nothing is run, because a proposal is only a proposal:
+
+```bash
+cargo run -p geese --example try_model -- \
+    http://127.0.0.1:11434/v1 your-model "Use the echo tool to say honk."
+```
 
 ## The name
 

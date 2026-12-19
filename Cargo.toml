@@ -21,6 +21,8 @@ tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "fs", "io-u
 tempfile = "3.27"
 # The same axum FastATP builds its router with, plus what serving one needs.
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
+# The same HTTP client FastATP fetches repos with, for a model's endpoint.
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 
 [workspace.lints.rust]
 # No unsafe code anywhere in Geese: `forbid` cannot be switched back on by an

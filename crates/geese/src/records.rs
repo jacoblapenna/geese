@@ -16,7 +16,7 @@
 //! The records a user signs to say what a service may do, and the
 //! refusal a service peer writes for a call with no result, are in
 //! [`crate::rules`]. A service peer's own status is in
-//! [`crate::service`].
+//! [`crate::service`], and a model peer is [`crate::inference`].
 //!
 //! A call names the proposal that led to it, the proposal names the request
 //! it answers, and the request names the user's ask. [`crate::custody`]
@@ -353,6 +353,11 @@ pub struct CarriedResult {
     pub result: Ref,
     /// The call it answers.
     pub call: Ref,
+    /// Which call of the proposal followed that was: the model's own id
+    /// for it. A model peer cannot read the concierge's call record, and
+    /// this is how it puts an answer beside the call it proposed.
+    #[lexicon(min_length = 1, max_length = 128)]
+    pub id: String,
     /// The result record's answer, copied.
     #[lexicon(max_length = 262144)]
     pub answer: String,
@@ -413,7 +418,14 @@ impl Record for InferenceRequest {
             // shown under another; the shape is a tool's either way
             listed_tool(&offered.definition, "an offered tool's definition")?;
         }
+        let mut answered_ids = HashSet::new();
         for carried in &self.results {
+            if !answered_ids.insert(carried.id.as_str()) {
+                return Err(format!(
+                    "two carried results answer the proposed call {:?}",
+                    carried.id
+                ));
+            }
             carried.result.names::<ToolResult>("a carried result")?;
             carried.call.names::<Call>("a carried result's call")?;
             if answered(&carried.answer, "a carried result's answer")? != carried.is_error {
@@ -440,8 +452,11 @@ pub struct ProposedCall {
 }
 
 /// A model peer, in its own repo: the model's proposal for one request.
+///
+/// It is kept under the key of the request it answers ([`Ref::key`]), so
+/// a request has one proposal from a model peer.
 #[derive(Lexicon, Debug, Clone, PartialEq, Eq)]
-#[lexicon(nsid = "here.geese.inference.result")]
+#[lexicon(nsid = "here.geese.inference.result", key = "any")]
 pub struct InferenceResult {
     /// The request this answers.
     pub request: Ref,
@@ -456,6 +471,10 @@ pub struct InferenceResult {
     /// How it ended: `calls` when, and only when, it proposes calls.
     #[lexicon(known_values("stop", "calls", "length", "error"))]
     pub finish: String,
+    /// Why there is no proposal, in the model peer's words. There when,
+    /// and only when, `finish` is `error`.
+    #[lexicon(max_graphemes = 1000)]
+    pub error: Option<String>,
     /// When the model peer wrote this.
     #[lexicon(rename = "createdAt", format = "datetime")]
     pub created_at: String,
@@ -489,6 +508,9 @@ impl Record for InferenceResult {
         // a proposal that stopped, ran out of room or failed proposes nothing
         if self.calls.is_empty() == (self.finish == FINISH_CALLS) {
             return Err("`finish` is \"calls\" when, and only when, calls are proposed".to_owned());
+        }
+        if self.error.is_some() != (self.finish == FINISH_ERROR) {
+            return Err("`error` says why when, and only when, `finish` is \"error\"".to_owned());
         }
         Ok(())
     }

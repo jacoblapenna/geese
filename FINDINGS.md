@@ -252,6 +252,29 @@ is inside the user's signed commit.
 Keeping that copy took about forty lines. Keeping it current is
 workaround 15.
 
+### A model that was talked into something can only write a record
+
+**Built** (`geese::inference`, tried by hand against a local model).
+
+A model peer has no tools, no tokens for any service and no way to
+reach one. It reads requests from one repo and writes proposals to its
+own. Whatever a web page or an email in a tool result persuades it of,
+the most it can do is propose a call, and a proposal runs nothing: the
+concierge turns it into a call only if it names a tool that was on
+offer, and the service peer runs that only under the user's rules.
+
+What the model is shown is not a transcript a client assembled and
+sent. The model peer builds it from records: each request names the
+proposal it follows, and the peer accepts only proposals it wrote
+itself and still holds unchanged. A request that claims the model said
+something it did not is answered with an error. So "what did the model
+see before it proposed this" has an exact answer, in records, for
+every call.
+
+And the model is one implementation of a two-function trait. Swapping
+a local model for a hosted one is a different peer in the same seat;
+the hosted model's API key lives in that peer and nowhere else.
+
 ## Workarounds
 
 ### 1. Logging in to a service
@@ -381,7 +404,11 @@ check holds every copy to its original.
   and results it needs, with references to the originals.
 - **Whose limit.** Geese's own choice: a model peer and a service peer
   never reach each other, so the model cannot read the originals.
-- **Cost.** The same bytes stored again each round.
+- **Cost.** The same bytes stored again each round. And a copy of one
+  more thing than was planned: a result is carried with the model's own
+  id for the call it answers, because the call record that says so is
+  in a repo the model peer cannot read. The user's peer, which reads
+  both, checks the carried id against the call.
 - **What it says.** Neutral. It is the price of sealing peers from each
   other, and the references keep every copy checkable.
 
@@ -648,3 +675,27 @@ that fails the day FastATP closes it.
   records, and it is written down as a signed record the moment it is
   known. A service that was itself a peer would write its own result
   beside its own effect, and there would be no such moment.
+
+### 17. A chat protocol with no place for "not run"
+
+**Built** (`geese::inference::OpenAi`).
+
+- **What.** Models are reached through the chat completions protocol,
+  which every local runner and most hosted models speak. It insists on
+  an answer for every tool call a model proposed before the model may
+  speak again. In Geese a proposed call can be refused, or still be
+  waiting for the user, and then there is no result record. For those
+  the adapter writes the model a line of its own: "No result: this call
+  was not run."
+- **Whose limit.** The model protocol's, at the bridge. It assumes
+  whoever asked also ran every call.
+- **Cost.** One sentence the model is shown that is in no record. It is
+  fixed text, decided by which proposed calls have no carried result,
+  so it can be rebuilt from the records exactly. It is also less than
+  the model could be told: why a call was refused is in a signed
+  refusal the model never sees. Carrying refusals to the model is the
+  concierge's to do and is not built yet.
+- **What it says.** Nothing about FastATP. The same adapter is where a
+  model's sloppiness is caught: arguments that are not JSON, two calls
+  under one id, a tool that was never offered. Each ends the request in
+  a signed error and never in a call.
