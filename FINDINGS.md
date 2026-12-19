@@ -437,6 +437,31 @@ What a connection lets a peer do is read one repo. What a service may
 be asked to do is a different thing, said in a signed record in the
 user's main repo. Connecting grants nothing.
 
+### A peer needs no privilege, because its tunnel is a signature check
+
+**Built** (`geese::userspace`), not yet used by a running peer: the
+user's peer as a native app will stand on it.
+
+FastATP asks one thing of a tunnel: that a connection can be traced to
+the key that made it. Nothing in that needs the kernel. `Userspace` is
+WireGuard and a TCP/IP stack inside the peer's own process, with only a
+UDP socket asked of the machine, and it is the same `WireGuardInterface`
+to FastATP as the kernel's. The serving side needed no change at all: a
+caller is whoever the carrier says the connection came from, and here
+the carrier is the stack, reading the address off a packet WireGuard
+has already checked against the sender's key.
+
+So a peer can be an app someone starts with a double-click. No root, no
+`CAP_NET_ADMIN`, no interface left behind on the machine, and the same
+code is the only way there is on a phone. An agent that holds every
+MCP server's token has nothing like this to offer: its trust is in the
+process, so there is nothing a tunnel would prove.
+
+A test stands two such peers on loopback UDP: one admits the other to a
+desk, the other reads it through FastATP's own source, a peer admitted
+with an address that is not its own is not heard, and eviction ends the
+reading.
+
 ## Workarounds
 
 ### 1. Logging in to a service
@@ -1042,3 +1067,27 @@ which no service running a peer of its own could ever have shared.
   now the user's peer's), and
   nothing in the install delegates for the user from somewhere the user
   is not.
+
+### 22. A loopback port to read through a tunnel that is not the kernel's
+
+**Built** (`geese::userspace`, `Userspace::forward`).
+
+- **What.** To read another peer's repo through a tunnel run in the
+  process, Geese listens on a loopback port the system picks, carries
+  every connection made to it into the tunnel, and gives FastATP's
+  source that loopback address. One forwarder per repo read, gone when
+  the source is.
+- **Whose limit.** FastATP's. `WebSocketSource` takes a URL and dials it
+  through the operating system, stream and checkpoint both. A
+  connection through an in-process tunnel is a value, not an address
+  the kernel can reach, and the source cannot be handed one.
+- **Cost.** While a forwarder listens, any program on the machine can
+  read through the tunnel as this peer. A kernel interface allows
+  exactly that too, so nothing is lost against today. What is lost is
+  the gain: an in-process tunnel could have been one only this process
+  can use.
+- **What it says.** The reconnecting, the cursor and the checkpoint are
+  worth keeping as FastATP's, which is why Geese did not write a source
+  of its own. A source that takes a connector (host and port in, a
+  stream out) would remove the forwarder and close the gap. Todo 0183
+  in FastATP's tracker.

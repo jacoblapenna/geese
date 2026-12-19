@@ -40,7 +40,7 @@ use thiserror::Error;
 
 /// The file, in a peer's state folder, that holds its WireGuard private
 /// key.
-const KEY_FILE: &str = "wg.key";
+pub(crate) const KEY_FILE: &str = "wg.key";
 
 /// How often a peer that reached out says it is still there, in seconds.
 const KEEPALIVE_SECONDS: &str = "25";
@@ -75,6 +75,9 @@ pub enum TunnelError {
     /// A WireGuard public key is not one.
     #[error("{0:?} is not a WireGuard public key")]
     NotAKey(String),
+    /// A tunnel inside this process could not be started or used.
+    #[error("the tunnel could not be run in this process: {0}")]
+    Inside(String),
     /// This machine cannot carry the tunnel's addresses.
     #[error(transparent)]
     Interface(#[from] AuthzError),
@@ -277,7 +280,7 @@ fn command(run: &Run, argv: &[&str]) -> Result<String, TunnelError> {
 /// Write the private key where only this user can read it: beside its
 /// place first and then moved into it, so that a write cut short never
 /// leaves half a key where the next boot would take it for a whole one.
-fn keep_key(path: &Path, private: &str) -> std::io::Result<()> {
+pub(crate) fn keep_key(path: &Path, private: &str) -> std::io::Result<()> {
     // the tunnel is the first thing a new peer brings up, so the state
     // folder may not be there yet: made as the identity would make it
     if let Some(folder) = path.parent() {
