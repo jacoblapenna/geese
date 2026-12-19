@@ -517,7 +517,14 @@ async fn a_folder_that_cannot_keep_a_copy_stops_the_watch_from_starting() {
     let kept = folder.path().join("elsewhere");
     let refused = Watch::start_frozen("did:web:example.com", wire, &kept, quick()).unwrap_err();
     assert!(matches!(refused, WatchError::NotAKey(_)));
-    // and nothing was made for a repo that is not watched
+    let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    let unkeepable = Pace {
+        check: Duration::ZERO,
+        ..quick()
+    };
+    let refused = Watch::start_frozen(desk.did(), wire, &kept, unkeepable).unwrap_err();
+    assert!(matches!(refused, WatchError::Pace(_)));
+    // and nothing was made on disk for a watch that did not start
     assert!(!kept.exists());
 }
 

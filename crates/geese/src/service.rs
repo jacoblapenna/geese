@@ -36,8 +36,9 @@
 //! One call is with the server at a time, in the order the concierge
 //! made them.
 //!
-//! When the server stops, or the conversation with it can no longer be
-//! trusted, [`Service::run`] ends with the reason. Whoever runs the peer
+//! When the server stops, under a call or with nothing asked of it, or
+//! the conversation with it can no longer be trusted, [`Service::run`]
+//! ends with the reason. Whoever runs the peer
 //! starts it again; nothing is lost, because everything it knows is in
 //! the three repos and the notes on its disk.
 
@@ -199,7 +200,8 @@ impl Service {
     /// How often, with nothing else to do, the service peer hears what
     /// the server has said meanwhile, such as that its tools changed.
     /// Thirty seconds unless said. A change is always heard before the
-    /// next call is decided, whatever this is.
+    /// next call is decided, whatever this is. It is also how soon a
+    /// server that stopped while idle is found out.
     #[must_use]
     pub fn listening_every(mut self, listen: Duration) -> Service {
         self.listen = listen;
@@ -225,7 +227,9 @@ impl Service {
             // wakes the wait after it
             calls.borrow_and_update();
             control.borrow_and_update();
-            if self.server.tools_changed().await {
+            // a server that stopped with nothing asked of it is found
+            // out here, and ends the work
+            if self.server.tools_changed().await? {
                 self.publish().await?;
             }
             self.answer().await?;
@@ -374,7 +378,7 @@ impl Service {
             }
             // a tool run a moment ago may have changed what the server
             // offers, and the next call is decided on what it offers now
-            if self.server.tools_changed().await {
+            if self.server.tools_changed().await? {
                 self.publish().await?;
             }
             let Some(call) = self.asked_now(&path, &named).await else {

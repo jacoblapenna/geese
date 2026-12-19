@@ -130,7 +130,7 @@ async fn what_a_server_sends_in_the_middle_of_an_answer_is_dealt_with() {
     let mut server = Stdio::start(&standin(&["--chatty"])).await.unwrap();
 
     assert_eq!(server.tools().await.unwrap().len(), 6);
-    assert!(!server.tools_changed().await);
+    assert!(!server.tools_changed().await.unwrap());
     let said = server
         .call("echo", &json!({ "text": "still here" }))
         .await
@@ -141,14 +141,14 @@ async fn what_a_server_sends_in_the_middle_of_an_answer_is_dealt_with() {
     // of it, and the change is still seen, and told once
     let mut changed = false;
     for _ in 0..500 {
-        changed = server.tools_changed().await;
+        changed = server.tools_changed().await.unwrap();
         if changed {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(changed);
-    assert!(!server.tools_changed().await);
+    assert!(!server.tools_changed().await.unwrap());
     // and the conversation goes on
     let said = server
         .call("echo", &json!({ "text": "again" }))
@@ -374,7 +374,14 @@ async fn a_server_that_stops_between_requests_is_found_out_when_asked_what_chang
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(exited(), "the script never exited");
-    assert!(!server.tools_changed().await);
+    let found = server.tools_changed().await.unwrap_err();
+    assert!(matches!(found, McpError::Gone), "{found}");
+    assert!(found.to_string().contains("start it again"));
+    // and from then on, without looking again
+    assert!(matches!(
+        server.tools_changed().await.unwrap_err(),
+        McpError::Broken
+    ));
     assert!(matches!(
         server.tools().await.unwrap_err(),
         McpError::Broken
@@ -396,7 +403,7 @@ async fn a_server_that_never_stops_talking_is_given_up_on() {
     // it answers, and does not read for ever
     let asked = tokio::time::timeout(Duration::from_secs(10), server.tools_changed()).await;
 
-    assert_eq!(asked, Ok(false));
+    assert!(matches!(asked, Ok(Err(McpError::Gone))), "{asked:?}");
     assert!(matches!(
         server.tools().await.unwrap_err(),
         McpError::Broken

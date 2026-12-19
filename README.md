@@ -96,8 +96,9 @@ the address inside it, the one hop that speaks MCP (a client that
 starts a server, lists its tools and calls them, keeping what the server
 said whole), and the service peer itself: it publishes a server's tools
 as records, runs a call only when the user's rules as they stand allow
-it, and writes a signed result or a signed refusal for every call, once.
-Edit the rules and the next call is refused. A small MCP server with harmless tools and no login
+it, and ends every call it decides in one signed record, a result or a
+refusal. Change `allow` to `block` in the rules, or delete them, and the
+next call is refused. A small MCP server with harmless tools and no login
 (`standin-mcp`) is built beside `geese` for tests and for trying things
 with nothing to sign up for.
 [FINDINGS.md](FINDINGS.md) says what each of those showed.

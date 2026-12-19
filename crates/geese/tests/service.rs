@@ -73,6 +73,8 @@ struct Script {
     answers: Mutex<VecDeque<Result<Value, McpError>>>,
     /// Whether a call is never answered.
     hangs: AtomicBool,
+    /// Whether the server has stopped.
+    gone: AtomicBool,
 }
 
 struct Scripted(Arc<Script>);
@@ -108,8 +110,13 @@ impl Server for Scripted {
         })
     }
 
-    fn tools_changed(&mut self) -> BoxFuture<'_, bool> {
-        Box::pin(async move { self.0.changed.swap(false, Ordering::SeqCst) })
+    fn tools_changed(&mut self) -> BoxFuture<'_, Result<bool, McpError>> {
+        Box::pin(async move {
+            if self.0.gone.load(Ordering::SeqCst) {
+                return Err(McpError::Gone);
+            }
+            Ok(self.0.changed.swap(false, Ordering::SeqCst))
+        })
     }
 }
 
@@ -538,7 +545,23 @@ async fn a_call_that_needs_approval_waits_for_the_users_signature() {
 }
 
 #[tokio::test]
-async fn editing_the_rules_stops_the_service() {
+async fn a_server_that_stops_with_nothing_asked_of_it_ends_the_service_peer() {
+    let cast = Cast::new().await;
+    let (server, script) = scripted(&["read"]);
+    cast.rules(&[("read", MODE_ALLOW)]).await;
+    let service = cast.start(server);
+    let call = cast.call("read", json!({})).await;
+    cast.answer(&call).await.result();
+
+    // no call is made, and no repo changes
+    script.gone.store(true, Ordering::SeqCst);
+
+    let stopped = service.stopped().await;
+    assert!(matches!(stopped, ServiceError::Server(McpError::Gone)));
+}
+
+#[tokio::test]
+async fn withdrawing_a_tool_in_the_rules_stops_the_next_call_to_it() {
     let cast = Cast::new().await;
     cast.rules(&[("echo", MODE_ALLOW)]).await;
     let _service = cast.start_standin().await;

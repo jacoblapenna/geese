@@ -123,6 +123,17 @@ pub struct Pace {
     pub patience: Duration,
 }
 
+impl Pace {
+    /// Hold the pace to what a watch can keep.
+    fn checked(self) -> Result<(), WatchError> {
+        let unpaused = self.first.is_zero() || self.check.is_zero() || self.patience.is_zero();
+        if unpaused || self.first > self.most {
+            return Err(WatchError::Pace(self));
+        }
+        Ok(())
+    }
+}
+
 impl Default for Pace {
     fn default() -> Self {
         Pace {
@@ -206,6 +217,8 @@ impl Watch {
             reason,
         };
         let key = decode_did_key(did).map_err(|_| WatchError::NotAKey(did.to_owned()))?;
+        // before anything is made on disk for a watch that will not start
+        pace.checked()?;
         identity::create_private(folder).map_err(|error| unusable(error.to_string()))?;
         let storage = Storage::sqlite(folder).map_err(|error| unusable(error.to_string()))?;
         let copy = Frozen {
@@ -213,6 +226,7 @@ impl Watch {
             storage,
             key,
             repo: None,
+            thawed: false,
         };
         let keep = Some(folder.join(PLACE));
         Watch::begin(did, Box::new(source), keep, Some(copy), pace)
@@ -228,10 +242,7 @@ impl Watch {
         if !identity::is_key(did) {
             return Err(WatchError::NotAKey(did.to_owned()));
         }
-        let unpaused = pace.first.is_zero() || pace.check.is_zero() || pace.patience.is_zero();
-        if unpaused || pace.first > pace.most {
-            return Err(WatchError::Pace(pace));
-        }
+        pace.checked()?;
         let mut mirror = RepoMirror::new(did, KeyResolver);
         if let Some(path) = &keep
             && let Some(floor) = kept(path)?
@@ -335,6 +346,10 @@ struct Frozen {
     key: AnyPublicKey,
     /// The repo, once there is one in the folder.
     repo: Option<Repo>,
+    /// Whether what the folder held at the start was read and taken. A
+    /// copy that was not is replaced by the next state verified,
+    /// whatever rev it claims for itself.
+    thawed: bool,
 }
 
 impl Run {
@@ -457,6 +472,7 @@ impl Run {
                     }
                     Err(error) => Err(error.to_string()),
                 };
+                copy.thawed = taken.is_ok();
                 if let Err(why) = taken {
                     self.uncopied = Some(format!("the copy kept in {folder} was not taken: {why}"));
                 }
@@ -479,9 +495,12 @@ impl Run {
             }
             Some(repo) => {
                 let held = repo.rev().to_owned();
+                // a copy the watch could not take is not one to hold
+                // the next to: the state to save was verified against
+                // the place kept, and replaces it
                 let import = Import {
                     verify_key: Some(&copy.key),
-                    newer_than: Some(&held),
+                    newer_than: copy.thawed.then_some(held.as_str()),
                     ..Import::default()
                 };
                 match repo.import_car(car, import).await {
@@ -491,6 +510,7 @@ impl Run {
                 }
             }
         };
+        copy.thawed |= saved.is_ok();
         self.uncopied = saved.err().map(|error| {
             let folder = copy.folder.display();
             format!("the copy could not be saved in {folder}: {error}")

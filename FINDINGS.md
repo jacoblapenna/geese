@@ -222,8 +222,9 @@ A result is kept in the service peer's repo under a key made from the
 call it answers: a hash of the call's address and of the call's own
 bytes. The user's approval of that call is kept under the same key in
 the user's repo. So "has this call been answered" and "did the user
-approve this call" are each one lookup, and a second answer to the same
-call has nowhere to go: it would be the same record.
+approve this call" are each one lookup. The service peer looks under
+that key before it does anything with a call, and a call with a result
+or a refusal there is left alone.
 
 That is what makes a service peer safe to restart. It keeps no list of
 what it has done. Started again, it reads the calls, and each one
@@ -598,10 +599,13 @@ that fails the day FastATP closes it.
   save.
 - **Whose limit.** FastATP's, between Geese's own peers. The mirror
   verifies each commit and holds the present state, in memory only: it
-  cannot be saved, seeded from disk or exported. The frozen repo is
-  durable and takes only a whole repo, never the one commit that just
-  arrived. Each is half of "a verified copy on my disk, kept current",
-  and they do not meet.
+  has no storage of its own and cannot hand back what it holds. The
+  frozen repo is durable and takes only a whole repo, never the one
+  commit that just arrived. Each is half of "a verified copy on my
+  disk, kept current". They meet in one direction: at a restart Geese
+  loads the frozen repo into the mirror. In the other, a change the
+  mirror has verified reaches the disk only by asking for the whole
+  repo again.
 - **Cost.** One full fetch and a new subscription for every commit the
   user makes. For rules edited by a person that is nothing. It would be
   for a repo that changes often, so a watch keeps a copy only where it

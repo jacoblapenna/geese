@@ -100,6 +100,12 @@ pub enum McpError {
         /// What was wrong.
         reason: String,
     },
+    /// With nothing asked of it, the server was found to have stopped,
+    /// or to be sending what cannot be followed.
+    #[error(
+        "the MCP server stopped, or what it sent unasked could not be followed: start it again"
+    )]
+    Gone,
     /// Writing to or reading from the server failed.
     #[error("talking to the MCP server failed: {0}")]
     Pipe(#[from] std::io::Error),
@@ -122,7 +128,11 @@ pub trait Server: Send {
     /// Whether the server has said its tools changed since this was last
     /// asked. Whatever the server has sent unasked is read first, so a
     /// change it announced between two requests is not missed.
-    fn tools_changed(&mut self) -> BoxFuture<'_, bool>;
+    ///
+    /// This is also how a server that stopped with nothing asked of it
+    /// is found out: looking is what finds it, and it is an error here
+    /// and not "no change".
+    fn tools_changed(&mut self) -> BoxFuture<'_, Result<bool, McpError>>;
 }
 
 /// The program to run as a server.
@@ -513,10 +523,16 @@ impl Server for Stdio {
         })
     }
 
-    fn tools_changed(&mut self) -> BoxFuture<'_, bool> {
+    fn tools_changed(&mut self) -> BoxFuture<'_, Result<bool, McpError>> {
         Box::pin(async move {
+            if self.broken {
+                return Err(McpError::Broken);
+            }
             self.catch_up().await;
-            std::mem::take(&mut self.tools_changed)
+            if self.broken {
+                return Err(McpError::Gone);
+            }
+            Ok(std::mem::take(&mut self.tools_changed))
         })
     }
 }
