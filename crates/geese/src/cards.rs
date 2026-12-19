@@ -126,8 +126,13 @@ impl Card {
             ));
         }
         let port = self.endpoint.rsplit_once(':');
-        if !port.is_some_and(|(host, port)| !host.is_empty() && port.parse::<u16>().is_ok()) {
+        if !port.is_some_and(|(host, port)| {
+            !host.is_empty() && port.parse::<u16>().is_ok_and(|port| port != 0)
+        }) {
             return Some(format!("{:?} is not host:port", self.endpoint));
+        }
+        if self.serve_port == 0 {
+            return Some("it serves on port 0, which is no port".to_owned());
         }
         let bad = |(desk, did): (&String, &String)| {
             (!identity::is_key(did)).then(|| format!("its desk {desk:?} is {did:?}, not a did:key"))

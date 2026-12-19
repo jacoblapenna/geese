@@ -258,7 +258,12 @@ fn a_file_that_is_not_a_config_says_what_is_wrong() {
     assert!(refused(top, &typo).contains("lisen"));
     let extra = format!("{USER}\n[extras]\nthing = 1\n");
     assert!(refused(top, &extra).contains("extras"));
-    for endpoint in ["peer.example.com", ":51820", "peer.example.com:port"] {
+    for endpoint in [
+        "peer.example.com",
+        ":51820",
+        "peer.example.com:port",
+        "peer.example.com:0",
+    ] {
         let head = file(top, USER).replace("peer.example.com:51820", endpoint);
         let said = Config::parse(&head).unwrap_err().to_string();
         assert!(said.contains("it is host:port"), "{said}");

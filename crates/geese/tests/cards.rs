@@ -185,6 +185,9 @@ fn what_is_not_a_card_is_refused() {
     assert!(not_a_key.contains("not a WireGuard public key"));
     assert!(wrong(&|card| card.endpoint = "nowhere".to_owned()).contains("not host:port"));
     assert!(wrong(&|card| card.endpoint = ":1".to_owned()).contains("not host:port"));
+    let nowhere = wrong(&|card| card.endpoint = "time.example.com:0".to_owned());
+    assert!(nowhere.contains("not host:port"), "{nowhere}");
+    assert!(wrong(&|card| card.serve_port = 0).contains("serves on port 0"));
     let desk = wrong(&|card| drop(card.desks.insert("service".to_owned(), "x".to_owned())));
     assert!(desk.contains("its desk \"service\" is \"x\""), "{desk}");
     // a card no reader would take for its length is not written either

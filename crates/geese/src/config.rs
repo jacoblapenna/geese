@@ -327,7 +327,8 @@ impl Config {
         let port = endpoint
             .rsplit_once(':')
             .map(|(host, port)| (host, port.parse::<u16>()));
-        if !matches!(port, Some((host, Ok(_))) if !host.is_empty()) {
+        // a port of 0 is no port another peer can send to
+        if !matches!(port, Some((host, Ok(1..))) if !host.is_empty()) {
             return Err(says(format!(
                 "gives [tunnel] endpoint as {endpoint:?}: it is host:port, where other peers \
                  send to"
