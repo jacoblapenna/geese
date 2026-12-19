@@ -11,6 +11,7 @@ mod tests;
 mod view;
 mod work;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -25,12 +26,19 @@ use crate::work::{Show, Shown};
 /// The name of the app's own folders.
 const APP: &str = "geese";
 
-fn config() -> PathBuf {
-    if let Some(named) = std::env::var_os("GEESE_CONFIG") {
-        return named.into();
+/// The config file: the one `named` in `GEESE_CONFIG`, or `me.toml` in
+/// the app's own config `folder`. Never one that happens to be wherever
+/// the app was started from.
+fn config(named: Option<OsString>, folder: Option<PathBuf>) -> Result<PathBuf, String> {
+    match (named, folder) {
+        (Some(named), _) => Ok(named.into()),
+        (None, Some(folder)) => Ok(folder.join("me.toml")),
+        (None, None) => Err(
+            "no folder for this app's config could be found: say which file describes your \
+             peer in GEESE_CONFIG"
+                .to_owned(),
+        ),
     }
-    let folder = AppDirs::new(APP).map(|dirs| dirs.config().to_owned());
-    folder.unwrap_or_default().join("me.toml")
 }
 
 /// A name, and what makes a new window the picture of that name.
@@ -70,7 +78,9 @@ fn main() {
     let (tell, told) = mpsc::unbounded_channel();
     // a picture of a scene is of the scene: no peer is started under it
     if !std::env::args().any(|argument| argument == "--scene") {
-        work::start(config(), show, told);
+        let folder = AppDirs::new(APP).map(|dirs| dirs.config().to_owned());
+        let config = config(std::env::var_os("GEESE_CONFIG"), folder);
+        work::start(config, show, told);
     }
     app.init(move || State::new(tell)).run();
 }

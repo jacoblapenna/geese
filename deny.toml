@@ -31,7 +31,8 @@ allow = [
     # Geese's is touched by it.
     "MPL-2.0",
     # the typefaces Rune carries for the app's windows. It covers the
-    # font files and asks that their licence goes wherever they do.
+    # font files alone and asks that their licence goes wherever they
+    # do: nothing of Geese's own is under it.
     "OFL-1.1",
     "Unicode-3.0",
     "Unlicense",

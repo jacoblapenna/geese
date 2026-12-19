@@ -113,6 +113,12 @@ pub struct Service {
 }
 
 impl Look {
+    /// Whether the call `named` waits for the user's answer.
+    pub fn waits(&self, named: &Named) -> bool {
+        let mut calls = self.asks.iter().flat_map(|ask| &ask.calls);
+        calls.any(|call| call.needs_you && &call.call == named)
+    }
+
     /// The look in what the peer's interface answers.
     ///
     /// # Errors

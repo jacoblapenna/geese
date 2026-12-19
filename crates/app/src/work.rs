@@ -26,8 +26,8 @@ use crate::model::{Look, Named, Phase, Seat};
 pub enum Shown {
     /// How far the peer has got.
     Phase(Phase),
-    /// Something the user did could not be done, and why.
-    Refused(String),
+    /// Something the user did could not be done: what, and why.
+    Refused(Tell, String),
 }
 
 /// What the user did in the window.
@@ -52,14 +52,16 @@ pub type Show = Arc<dyn Fn(Shown) + Send + Sync>;
 /// How often the repos are looked at again for the window.
 const LOOK: Duration = Duration::from_millis(500);
 
-/// Run the peer `config` describes until the app ends. Why it could not
-/// start, or stopped, is shown.
-pub fn start(config: PathBuf, show: Show, told: UnboundedReceiver<Tell>) {
+/// Run the peer the file `config` describes until the app ends. Why it
+/// could not start, or stopped, is shown: a file that could not even be
+/// named among them.
+pub fn start(config: Result<PathBuf, String>, show: Show, told: UnboundedReceiver<Tell>) {
     let stopped = show.clone();
     let run = move || {
-        let why = match tokio::runtime::Runtime::new() {
-            Ok(runtime) => runtime.block_on(run(&config, &show, told)),
-            Err(error) => error.to_string(),
+        let why = match (config, tokio::runtime::Runtime::new()) {
+            (Ok(config), Ok(runtime)) => runtime.block_on(run(&config, &show, told)),
+            (Err(why), _) => why,
+            (_, Err(error)) => error.to_string(),
         };
         show(Shown::Phase(Phase::Stopped(why)));
     };
@@ -126,8 +128,8 @@ async fn run(config: &Path, show: &Show, mut told: UnboundedReceiver<Tell>) -> S
                 _ = look.tick() => {}
                 tell = told.recv() => match tell {
                     Some(tell) => {
-                        if let Err(why) = act(&view, tell).await {
-                            show(Shown::Refused(why));
+                        if let Err(why) = act(&view, tell.clone()).await {
+                            show(Shown::Refused(tell, why));
                         }
                     }
                     // the window has gone, and the peer goes with it

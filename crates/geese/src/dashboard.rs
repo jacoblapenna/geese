@@ -163,6 +163,8 @@ impl std::fmt::Display for Refused {
     }
 }
 
+impl std::error::Error for Refused {}
+
 impl From<UserError> for Refused {
     fn from(error: UserError) -> Refused {
         let status = match &error {

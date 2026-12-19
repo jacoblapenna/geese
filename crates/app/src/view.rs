@@ -5,7 +5,7 @@ use rune::tok::{self, Theme, radius, type_};
 use rune::{Color, Cx, El, ScrollSpec, TextEdit, col, el, row, text, text_input};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::model::{Ask, Call, Look, Phase, Seat};
+use crate::model::{Ask, Call, Look, Named, Phase, Seat};
 use crate::work::{Shown, Tell};
 
 /// The window's state: what it was last told, and what is being typed.
@@ -16,6 +16,9 @@ pub struct State {
     pub words: TextEdit,
     /// The last thing that could not be done, until something can.
     pub refused: Option<String>,
+    /// The calls the user has answered and the peer has not yet shown
+    /// as answered: one answer is enough.
+    answered: Vec<Named>,
     tell: UnboundedSender<Tell>,
 }
 
@@ -26,6 +29,7 @@ impl State {
             phase: Phase::Starting,
             words: TextEdit::new(""),
             refused: None,
+            answered: Vec::new(),
             tell,
         }
     }
@@ -33,23 +37,50 @@ impl State {
     /// Take in what the peer says.
     pub fn show(&mut self, shown: Shown) {
         match shown {
-            Shown::Phase(phase) => self.phase = phase,
-            Shown::Refused(why) => self.refused = Some(why),
+            Shown::Phase(phase) => {
+                if let Phase::Running(look) = &phase {
+                    // an answer the peer has shown is no longer on its way
+                    self.answered.retain(|named| look.waits(named));
+                }
+                self.phase = phase;
+            }
+            Shown::Refused(tell, why) => {
+                match tell {
+                    // what was typed is not lost with the refusal
+                    Tell::Ask(words) if self.words.text.is_empty() => {
+                        self.words = TextEdit::new(&words);
+                    }
+                    Tell::Ask(_) => {}
+                    Tell::Decide { call, .. } => self.answered.retain(|named| named != &call),
+                }
+                self.refused = Some(why);
+            }
         }
     }
 
-    fn tell(&mut self, tell: Tell) {
-        self.refused = match self.tell.send(tell) {
-            Ok(()) => None,
-            Err(_) => Some("the peer has stopped".to_owned()),
-        };
+    /// Tell the peer, and say whether it could be told.
+    fn tell(&mut self, tell: Tell) -> bool {
+        let told = self.tell.send(tell).is_ok();
+        self.refused = (!told).then(|| "the peer has stopped".to_owned());
+        told
     }
 
     fn ask(&mut self) {
         let words = self.words.text.trim().to_owned();
-        if !words.is_empty() {
-            self.tell(Tell::Ask(words));
+        // what was typed stays until the peer has it
+        if !words.is_empty() && self.tell(Tell::Ask(words)) {
             self.words = TextEdit::new("");
+        }
+    }
+
+    fn decide(&mut self, service: String, call: Named, approved: bool) {
+        let decided = Tell::Decide {
+            service,
+            call: call.clone(),
+            approved,
+        };
+        if self.tell(decided) {
+            self.answered.push(call);
         }
     }
 }
@@ -194,18 +225,18 @@ fn running(state: &State, look: &Look, t: &Theme, dark: bool) -> El {
         asks = asks.child(note("Nothing asked yet.", t.text_secondary));
     }
     for ask in &look.asks {
-        asks = asks.child(asked(ask, t, dark));
+        asks = asks.child(asked(ask, &state.answered, t, dark));
     }
     page.child(asks)
 }
 
-fn asked(ask: &Ask, t: &Theme, dark: bool) -> El {
+fn asked(ask: &Ask, answered: &[Named], t: &Theme, dark: bool) -> El {
     let key = &ask.key;
     let mut shown = card(format!("ask-{key}"), t)
         .child(note(&ask.words, t.text))
         .child(small(format!("{}: {}", ask.state, ask.detail), t).w_full());
     for call in &ask.calls {
-        shown = shown.child(called(key, call, t, dark));
+        shown = shown.child(called(key, call, answered, t, dark));
     }
     if let Some(answer) = &ask.answer {
         shown = shown.child(note(answer, t.text).key(format!("answer-{key}")));
@@ -215,8 +246,11 @@ fn asked(ask: &Ask, t: &Theme, dark: bool) -> El {
 
 /// One tool call: what would be run, how it stands, and when it waits
 /// on the user, the two answers.
-fn called(ask: &str, call: &Call, t: &Theme, dark: bool) -> El {
-    let key = format!("{ask}-{}", call.call.cid);
+fn called(ask: &str, call: &Call, answered: &[Named], t: &Theme, dark: bool) -> El {
+    // a call is its address and its hash: two calls that say the same
+    // thing have one hash and two record keys
+    let rkey = call.call.uri.rsplit('/').next().unwrap_or_default();
+    let key = format!("{ask}-{rkey}-{}", call.call.cid);
     let what = format!("{} · {}", call.service, call.tool);
     let mut shown = col()
         .key(format!("call-{key}"))
@@ -237,16 +271,13 @@ fn called(ask: &str, call: &Call, t: &Theme, dark: bool) -> El {
                 .w_full()
                 .wrap(),
         );
-    if call.needs_you {
+    if answered.contains(&call.call) {
+        shown =
+            shown.child(small("Your answer is being signed.", t).key(format!("answered-{key}")));
+    } else if call.needs_you {
         let answer = |approved: bool| {
             let (service, named) = (call.service.clone(), call.call.clone());
-            move |s: &mut State| {
-                s.tell(Tell::Decide {
-                    service: service.clone(),
-                    call: named.clone(),
-                    approved,
-                });
-            }
+            move |s: &mut State| s.decide(service.clone(), named.clone(), approved)
         };
         let approve = button(format!("approve-{key}"), "Approve", tok::accent(0, dark), t);
         let deny = button(format!("deny-{key}"), "Deny", t.control_off, t);

@@ -81,6 +81,24 @@ fn what_is_typed_is_asked_once_and_nothing_is_not_asked() {
     );
     assert!(window.state.words.text.is_empty());
     assert!(told.try_recv().is_err());
+
+    // words the peer would not take come back to be mended, unless
+    // something else has been typed since
+    let asked = || Tell::Ask("what time is it?".to_owned());
+    window
+        .state
+        .show(Shown::Refused(asked(), "too long".to_owned()));
+    assert_eq!(window.state.words.text, "what time is it?");
+    window
+        .state
+        .show(Shown::Refused(asked(), "too long".to_owned()));
+    assert_eq!(window.state.words.text, "what time is it?");
+    // and words a stopped peer never got are still in the field
+    drop(told);
+    window.invalidate();
+    window.frame(1.0 / 60.0);
+    press(&mut window, "ask");
+    assert_eq!(window.state.words.text, "what time is it?");
 }
 
 #[test]
@@ -95,13 +113,35 @@ fn a_call_that_waits_is_answered_by_its_exact_address_and_hash() {
         call: call.clone(),
         approved,
     };
-    press(&mut window, "approve-b-bafyWaits");
+    press(&mut window, "approve-b-bafyWaits-bafyWaits");
     assert_eq!(told.try_recv().unwrap(), decided(true));
-    press(&mut window, "deny-b-bafyWaits");
+    // one answer is enough: there is nothing to press until the peer
+    // shows it signed, or says it could not be
+    assert!(window.find("answered-b-bafyWaits-bafyWaits").is_some());
+    assert!(window.find("approve-b-bafyWaits-bafyWaits").is_none());
+    assert!(window.find("deny-b-bafyWaits-bafyWaits").is_none());
+    let refused = Shown::Refused(decided(true), "it could not be signed".to_owned());
+    window.state.show(refused);
+    window.invalidate();
+    window.frame(1.0 / 60.0);
+    press(&mut window, "deny-b-bafyWaits-bafyWaits");
     assert_eq!(told.try_recv().unwrap(), decided(false));
+    // a look taken before the answer was signed does not bring the
+    // buttons back, and one taken after has no call waiting
+    window.state.show(Shown::Phase(model::sample()));
+    window.invalidate();
+    window.frame(1.0 / 60.0);
+    assert!(window.find("deny-b-bafyWaits-bafyWaits").is_none());
+    window
+        .state
+        .show(Shown::Phase(Phase::Running(Look::default())));
+    window.state.show(Shown::Phase(model::sample()));
+    window.invalidate();
+    window.frame(1.0 / 60.0);
+    assert!(window.find("deny-b-bafyWaits-bafyWaits").is_some());
     // a call that does not wait has no answer to give
-    assert!(window.find("call-a-bafyDone").is_some());
-    assert!(window.find("approve-a-bafyDone").is_none());
+    assert!(window.find("call-a-bafyDone-bafyDone").is_some());
+    assert!(window.find("approve-a-bafyDone-bafyDone").is_none());
     assert!(window.find("answer-a").is_some());
     assert!(window.find("answer-b").is_none());
 }
@@ -110,18 +150,24 @@ fn a_call_that_waits_is_answered_by_its_exact_address_and_hash() {
 fn what_could_not_be_done_is_said_until_something_can() {
     let (mut window, told) = window(model::sample());
     assert!(window.find("refused").is_none());
-    window
-        .state
-        .show(Shown::Refused("no such call is waiting".to_owned()));
+    window.state.show(Shown::Refused(
+        Tell::Ask(String::new()),
+        "no such call".to_owned(),
+    ));
     window.invalidate();
     window.frame(1.0 / 60.0);
     assert!(window.find("refused").is_some());
-    press(&mut window, "approve-b-bafyWaits");
+    press(&mut window, "ask");
+    assert!(window.state.refused.is_some());
+    press(&mut window, "words");
+    window.ime(Ime::Commit("again".into()));
+    window.frame(1.0 / 60.0);
+    press(&mut window, "ask");
     assert!(window.state.refused.is_none());
 
     // the peer has gone: the window says so and does not pretend
     drop(told);
-    press(&mut window, "deny-b-bafyWaits");
+    press(&mut window, "deny-b-bafyWaits-bafyWaits");
     assert_eq!(
         window.state.refused.as_deref(),
         Some("the peer has stopped")
@@ -148,11 +194,31 @@ fn stopped_with(written: Option<&str>) -> String {
     let (shown, showing) = std_mpsc::channel();
     let show: Show = Arc::new(move |said| drop(shown.send(said)));
     let (_tell, told) = mpsc::unbounded_channel();
-    work::start(config, show, told);
+    work::start(Ok(config), show, told);
     match showing.recv_timeout(Duration::from_secs(30)).unwrap() {
         Shown::Phase(Phase::Stopped(why)) => why,
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn the_config_is_the_one_named_or_the_apps_own_and_never_one_lying_about() {
+    let named = Some("/etc/geese/me.toml".into());
+    let folder = Some("/home/user/.config/geese".into());
+    let config = crate::config(named, folder.clone()).unwrap();
+    assert_eq!(config.to_str(), Some("/etc/geese/me.toml"));
+    let config = crate::config(None, folder).unwrap();
+    assert_eq!(config.to_str(), Some("/home/user/.config/geese/me.toml"));
+    let nowhere = crate::config(None, None).unwrap_err();
+    assert!(nowhere.contains("GEESE_CONFIG"), "{nowhere}");
+
+    // and what could not be named is said in the window
+    let (shown, showing) = std_mpsc::channel();
+    let show: Show = Arc::new(move |said| drop(shown.send(said)));
+    let (_tell, told) = mpsc::unbounded_channel();
+    work::start(Err(nowhere.clone()), show, told);
+    let said = showing.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(said, Shown::Phase(Phase::Stopped(nowhere)));
 }
 
 #[test]
@@ -225,7 +291,7 @@ async fn the_peer_connects_its_model_over_a_tunnel_and_answers_what_is_asked() {
     let (shown, mut showing) = mpsc::unbounded_channel();
     let show: Show = Arc::new(move |said| drop(shown.send(said)));
     let (tell, told) = mpsc::unbounded_channel();
-    work::start(config, show, told);
+    work::start(Ok(config), show, told);
     let mut until = async |what: &str, met: &dyn Fn(&Shown) -> bool| {
         let waited = async {
             loop {
@@ -276,7 +342,7 @@ async fn the_peer_connects_its_model_over_a_tunnel_and_answers_what_is_asked() {
         approved: true,
     };
     tell.send(decide).unwrap();
-    until("a refusal", &|said| matches!(said, Shown::Refused(_))).await;
+    until("a refusal", &|said| matches!(said, Shown::Refused(..))).await;
 
     // the window closing is the peer stopping
     drop(tell);
