@@ -85,7 +85,8 @@ pub async fn serve(host: &Host, at: SocketAddr) -> Result<Serving, ServeError> {
     })
 }
 
-/// Serve every repo of `host` on `port` of a tunnel run in this process.
+/// Serve every repo of `host` on `port` of a tunnel run in this process,
+/// or on a port the tunnel picks when that is 0.
 ///
 /// # Errors
 ///
@@ -95,11 +96,10 @@ pub async fn serve_inside(
     tunnel: &Userspace,
     port: u16,
 ) -> Result<Serving, ServeError> {
-    let at = SocketAddr::new(tunnel.address().into(), port);
-    let listener = tunnel
-        .listen(port)
-        .await
-        .map_err(|source| ServeError::Listen { at, source })?;
+    let asked = SocketAddr::new(tunnel.address().into(), port);
+    let listen = |source| ServeError::Listen { at: asked, source };
+    let listener = tunnel.listen(port).await.map_err(listen)?;
+    let at = listener.local_addr().map_err(listen)?;
     // tapped so that axum hands each request the address its connection
     // came from, as it does by itself for a socket of the kernel's
     let task = carry(host, listener.tap_io(|_| {}));

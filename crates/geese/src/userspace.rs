@@ -81,8 +81,8 @@ enum Ask {
 
 /// This peer's WireGuard tunnel, run in this process. See the module.
 ///
-/// It is up for as long as a copy of this, or anything listening or
-/// connected through it, is kept.
+/// It is up for as long as a copy of this is kept, or a [`Listener`] or
+/// a [`Forward`] made from it.
 #[derive(Clone)]
 pub struct Userspace {
     public_key: String,
@@ -169,15 +169,21 @@ impl Userspace {
         self.port
     }
 
-    /// Listen on `port` at this peer's address inside the tunnel.
+    /// Listen on `port` at this peer's address inside the tunnel, or on
+    /// one the stack picks when that is 0.
     ///
     /// # Errors
     ///
     /// When the stack cannot listen on it.
     pub async fn listen(&self, port: u16) -> io::Result<Listener> {
-        let at = SocketAddr::new(self.address.into(), port);
-        let listener = self.net.tcp_bind(at).await?;
-        Ok(Listener { listener, at })
+        let asked = SocketAddr::new(self.address.into(), port);
+        let listener = self.net.tcp_bind(asked).await?;
+        Ok(Listener {
+            // the port the stack picked, when it was asked for any
+            at: listener.local_addr()?,
+            listener,
+            _tunnel: self.clone(),
+        })
     }
 
     /// Listen on a loopback port the system picks, and carry every
@@ -197,7 +203,12 @@ impl Userspace {
             // carried connections end with the forwarder: they are this
             // task's, and are dropped with it
             let mut carried = JoinSet::new();
-            while let Ok((mut near, _)) = listener.accept().await {
+            loop {
+                let Ok((mut near, _)) = listener.accept().await else {
+                    // nothing was accepted: listen on, and not in a spin
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                };
                 let net = net.clone();
                 carried.spawn(async move {
                     if let Ok(mut far) = net.tcp_connect(to).await {
@@ -208,7 +219,11 @@ impl Userspace {
                 while carried.try_join_next().is_some() {}
             }
         });
-        Ok(Forward { at, task })
+        Ok(Forward {
+            at,
+            task,
+            _tunnel: self.clone(),
+        })
     }
 
     fn ask<T>(&self, ask: impl FnOnce(Asked<T>) -> Ask) -> Result<T, AuthzError> {
@@ -265,6 +280,7 @@ impl Ground for Userspace {
 pub struct Listener {
     listener: TcpListener,
     at: SocketAddr,
+    _tunnel: Userspace,
 }
 
 impl axum::serve::Listener for Listener {
@@ -292,6 +308,7 @@ impl axum::serve::Listener for Listener {
 pub struct Forward {
     at: SocketAddr,
     task: JoinHandle<()>,
+    _tunnel: Userspace,
 }
 
 impl Forward {
@@ -469,8 +486,10 @@ async fn remove(
     held: &mut BTreeMap<String, String>,
     key: &str,
 ) -> Result<(), AuthzError> {
-    if held.remove(key).is_some() {
+    // off the tunnel first: a peer it still carries is still listed
+    if held.contains_key(key) {
         device.remove_peer(&public(key)?).await.map_err(refused)?;
+        held.remove(key);
     }
     Ok(())
 }

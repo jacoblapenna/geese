@@ -77,9 +77,9 @@ async fn until(watch: &Watch, what: &str, met: impl Fn(&Following, &[String]) ->
 
 #[tokio::test]
 async fn a_desk_is_read_through_the_tunnel_until_its_reader_is_evicted() {
-    let (served, serving) = up();
+    let (state, serving) = up();
     let (_reads, reading) = up();
-    let host = Host::open(served.path(), serving.clone()).await.unwrap();
+    let host = Host::open(state.path(), serving.clone()).await.unwrap();
     let desk = host.desk("calls").await.unwrap();
     note(&desk, "a").await;
     let reader = Reader {
@@ -87,7 +87,10 @@ async fn a_desk_is_read_through_the_tunnel_until_its_reader_is_evicted() {
         wg_public_key: reading.public_key().to_owned(),
     };
     host.admit("calls", &reader).await.unwrap();
-    let _served = serve_inside(&host, &serving, PORT).await.unwrap();
+    // on a port the tunnel picks, which it then says
+    let served = serve_inside(&host, &serving, 0).await.unwrap();
+    assert_eq!(served.at().ip(), serving.address());
+    assert_ne!(served.at().port(), 0);
 
     let only = format!("{}/128", serving.address());
     reading.add_peer(serving.public_key(), &only).unwrap();
@@ -97,7 +100,7 @@ async fn a_desk_is_read_through_the_tunnel_until_its_reader_is_evicted() {
         did: host.did().to_owned(),
         wg_public_key: serving.public_key().to_owned(),
         endpoint: at,
-        serve_port: PORT,
+        serve_port: served.at().port(),
         repo: desk.did().to_owned(),
     };
     let pace = Pace {
@@ -107,6 +110,8 @@ async fn a_desk_is_read_through_the_tunnel_until_its_reader_is_evicted() {
         patience: Duration::from_secs(10),
     };
     let source = reading.source(&hello).unwrap();
+    // the source reads through the tunnel, and so keeps it up
+    drop(reading);
     let watch = Watch::start(desk.did(), source, None, pace).unwrap();
 
     let a = format!("{NOTE}/a");

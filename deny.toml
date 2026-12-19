@@ -11,7 +11,9 @@ unmaintained = "all"
 yanked = "deny"
 
 [licenses]
-# permissive licenses only: Geese is MIT, and nothing it links may ask more
+# permissive licenses, and one that is copyleft file by file (MPL-2.0,
+# below): Geese is MIT, and nothing it links may ask anything of Geese's
+# own files
 # of whoever runs it
 allow = [
     # smoltcp, the TCP/IP stack of a tunnel run inside the process: as
