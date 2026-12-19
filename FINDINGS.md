@@ -122,7 +122,8 @@ for the assistant to lose its reach.
 
 ### A reader of one desk cannot read the next
 
-**Built** (`geese::host`, tested through FastATP's own doorman).
+**Built** (`geese::host`, `geese::tunnel`; tested through FastATP's own
+doorman and on a real WireGuard tunnel).
 
 Each peer keeps a separate repo for each audience. A service peer reads
 the desk the concierge keeps for it and no other, and when it asks for
@@ -137,13 +138,18 @@ with the last desk that admitted it, and a signed revocation stays
 behind saying when and why. After a crash the peer rebuilds its tunnels
 from the records alone.
 
-What is tested so far is the doorman and the records, against an
-in-memory interface, and over real sockets on loopback, where a desk
-refuses even a reader it admits because loopback is no tunnel. The code
-that brings up the real WireGuard interface is written (`geese::tunnel`)
-and tested with the `ip` and `wg` programs stood in for. Two containers
-on a real tunnel, where the kernel is what ties a request to a key, is
-the next test to write.
+This is tested three ways: against an in-memory interface, over real
+sockets on loopback (where a desk refuses even a reader it admits,
+because loopback is no tunnel), and in containers on a real WireGuard
+tunnel (`tests/tunnel/run.sh`, run in CI). There the kernel is what ties
+a request to a key. The admitted reader reads the desk. A third peer on
+the same network, with a tunnel of its own that nobody admitted, gets no
+answer at all. The host listens on nothing outside the tunnel. And a
+reader evicted from the one desk it read is cut off at the note it had,
+with the host's interface left holding no peer. That last result has a
+condition: a reader that another desk on the same host still admits, or
+that the host itself reaches out to, keeps its tunnel, and a stream it
+had open with it (workaround 10).
 
 With MCP, the usual shape is one agent process holding every service's
 token, each good until someone remembers to revoke it at that service.
@@ -464,3 +470,23 @@ that fails the day FastATP closes it.
   connection to whoever is driving it, and a way to ask a producer for
   its latest commit through the same source. To be raised with FastATP;
   no public issue is open yet.
+
+### 13. A certificate store to read plain HTTP
+
+**Built** (the `Dockerfile`).
+
+- **What.** A peer's image carries the system's CA certificates. Peers
+  read each other over plain HTTP and WebSocket inside the WireGuard
+  tunnel, which is the encryption and the authentication, so no
+  certificate is ever checked. But FastATP's HTTP client fails to start
+  without a certificate store ("builder error"), so a peer in a minimal
+  image could not fetch another peer's repo.
+- **Whose limit.** FastATP's, through the HTTP library it uses.
+- **Cost.** One package in the image. A service peer that reaches its
+  service over https needs it anyway; a peer that only talks to other
+  peers does not, and carries it regardless.
+- **What it says.** Small, and found only by running in a real
+  container. The error names nothing useful, which cost more than the
+  fix. FastATP could build its tunnel client without a certificate
+  store, or say what is missing. To be raised with FastATP; no public
+  issue is open yet.

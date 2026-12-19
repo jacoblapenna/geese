@@ -1,0 +1,9 @@
+# Only what the build reads goes to Docker: the workspace and its lock.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!.cargo
+!crates
+!xtask
+**/state

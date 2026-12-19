@@ -84,7 +84,7 @@ pub async fn open(state: &Path) -> Result<Identity, OpenError> {
 
 /// Create the folder and any missing parents, each new one for its owner
 /// only. A folder that exists already is left as the operator made it.
-fn create_private(folder: &Path) -> io::Result<()> {
+pub(crate) fn create_private(folder: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]

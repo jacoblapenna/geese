@@ -1,0 +1,36 @@
+# Three peers on one network, for tests/tunnel/run.sh. The host keeps a
+# desk and admits the reader. Nobody admits the stranger.
+name: geese-tunnel-test
+
+x-peer: &peer
+  build: {context: ../.., target: tunnel-test}
+  image: geese-tunnel-test
+  # a peer configures its own WireGuard interface, and that is all the
+  # privilege it has: every other capability Docker would give is dropped
+  cap_drop: [ALL]
+  cap_add: [NET_ADMIN]
+  security_opt: ["no-new-privileges:true"]
+  # the tunnel's addresses are IPv6, which Docker turns off by default
+  sysctls: {net.ipv6.conf.all.disable_ipv6: 0}
+  init: true
+  volumes: [shared:/shared]
+
+services:
+  host:
+    <<: *peer
+    hostname: host
+    command: [host]
+    environment: {PEER_NAME: host, SHARED: /shared, STATE: /state}
+  reader:
+    <<: *peer
+    hostname: reader
+    command: [reader]
+    environment: {PEER_NAME: reader, SHARED: /shared, STATE: /state}
+  stranger:
+    <<: *peer
+    hostname: stranger
+    command: [stranger]
+    environment: {PEER_NAME: stranger, SHARED: /shared, STATE: /state}
+
+volumes:
+  shared: {}

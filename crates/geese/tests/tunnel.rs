@@ -261,17 +261,31 @@ fn an_interface_that_reports_no_key_is_not_brought_up() {
 
 #[test]
 fn a_key_that_cannot_be_kept_stops_the_tunnel() {
-    let (_, run) = machine();
-    let nowhere = Path::new("/nonexistent/geese/state");
+    let (machine, run) = machine();
+    // a file where the state folder should be
+    let folder = tempfile::tempdir().unwrap();
+    let in_the_way = folder.path().join("state");
+    std::fs::write(&in_the_way, "not a folder").unwrap();
 
-    let error = Tunnel::up_with(nowhere, "wg0", 51820, run).unwrap_err();
+    let error = Tunnel::up_with(&in_the_way, "wg0", 51820, run).unwrap_err();
 
     assert!(matches!(error, TunnelError::Key { .. }));
-    assert!(
-        error
-            .to_string()
-            .contains("/nonexistent/geese/state/wg.key")
-    );
+    assert!(error.to_string().contains("state/wg.key"));
+    // and no interface was made for a peer with no key
+    assert!(!ran(&machine).iter().any(|line| line.starts_with("ip ")));
+}
+
+#[test]
+fn a_new_peer_with_no_state_folder_yet_gets_one_for_its_owner_only() {
+    let folder = tempfile::tempdir().unwrap();
+    let state = folder.path().join("not").join("there").join("yet");
+    let (_, run) = machine();
+
+    Tunnel::up_with(&state, "wg0", 51820, run).unwrap();
+
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&state), 0o700);
+    assert_eq!(mode(&state.join("wg.key")), 0o600);
 }
 
 #[test]

@@ -95,6 +95,18 @@ code that brings up a peer's WireGuard interface and serves its repos on
 the address inside it.
 [FINDINGS.md](FINDINGS.md) says what each of those showed.
 
+One thing does run end to end, in containers: three peers on a real
+WireGuard tunnel, where the reader a host admits reads its repo, a peer
+nobody admitted gets no answer, and an evicted reader is cut off.
+
+```bash
+tests/tunnel/run.sh
+```
+
+It needs Docker with Compose and a Linux kernel with WireGuard. The
+containers, their network and their volume are removed when it is done;
+the image it built stays in Docker.
+
 ## The name
 
 The peers of a goose are geese.
