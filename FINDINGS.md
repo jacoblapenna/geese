@@ -120,6 +120,30 @@ the user sets how long each service may act without them, and a user who
 stops showing up stops the service. No token has to be revoked anywhere
 for the assistant to lose its reach.
 
+### A reader of one desk cannot read the next
+
+**Built** (`geese::host`, tested through FastATP's own doorman).
+
+Each peer keeps a separate repo for each audience. A service peer reads
+the desk the concierge keeps for it and no other, and when it asks for
+another desk it gets the answer a stranger gets: the repo is not even
+admitted to exist. Who is asking is settled by the WireGuard tunnel the
+request arrives through, and never by anything the request says about
+itself. There is no token to steal and replay.
+
+Who may read a desk is a signed record in that desk. Cutting a reader
+off is deleting the record: that desk closes to it, its tunnel closes
+with the last desk that admitted it, and a signed revocation stays
+behind saying when and why. After a crash the peer rebuilds its tunnels
+from the records alone.
+
+What is tested so far is the doorman and the records, against an
+in-memory interface. The real WireGuard interface, where the kernel is
+what ties a request to a key, is not built yet.
+
+With MCP, the usual shape is one agent process holding every service's
+token, each good until someone remembers to revoke it at that service.
+
 ## Workarounds
 
 ### 1. Logging in to a service
@@ -198,18 +222,40 @@ was not to move the secret at all.
 
 ### 5. A repo for every audience
 
-**Designed.**
+**Built** for standing repos (`geese::host`). Repos opened for one
+request and closed after it are still to come.
 
 - **What.** Reading is granted per repo, never per record. So each set of
-  readers has its own repo: one between the concierge and each service,
-  and a new one for each request that goes out for bids.
-- **Whose limit.** FastATP's.
-- **Cost.** Many repos, each with its own key, readers and follower. More
-  to set up per request, and more to show the user without it reading as
-  sprawl.
-- **What it says.** Open. A throwaway repo is cheap and closes cleanly,
-  which may turn out to be a strength. To be judged once requests fan
-  out.
+  readers has its own repo, which Geese calls a desk: one between the
+  concierge and each service, one where the user keeps each service's
+  rules. A desk has its own key, minted when it is opened, and its
+  readers are capability records inside it.
+- **Whose limit.** FastATP's, and by its own account: different
+  listeners means different repos.
+- **Cost.** Many repos, each with a key, readers and a follower. And two
+  things FastATP left to the application:
+  - *Its reconciler knows one repo, and the WireGuard interface is
+    shared.* Revoking a reader in one repo takes its key off the
+    interface even while another repo on the same peer still admits it,
+    and reconciling one repo removes every other repo's readers. Geese
+    tells each change which keys the other desks admit, and reconciles
+    all desks together with code of its own. FastATP does this already
+    for its short-lived private channels, but inside `PeerApp`, where an
+    application cannot reach it.
+  - *A server's first repo is public to whoever reaches the server.*
+    With one repo that is right. With many, a peer admitted to any desk
+    can read the first repo. Geese keeps nothing private there.
+- **What it says.** Mixed, and worth being exact about. The mechanism is
+  good: a reader of one desk asking for the next gets the same answer a
+  stranger gets, the reason anyone can read is a signed record sitting
+  in the repo itself, and ending it leaves a signed revocation behind.
+  An agent with every MCP token in one process has nothing like this.
+  But the building blocks assume one repo per peer or throwaway repos,
+  and a long-lived repo per audience, the shape FastATP's own rule leads
+  to, took careful code to hold together. Both gaps can be closed
+  without touching the philosophy (a reconciler across the repos a
+  server hosts, and a first repo that may be gated), and are to be
+  raised with FastATP; no public issue is open yet.
 
 ### 6. Copies handed to the model
 

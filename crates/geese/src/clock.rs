@@ -8,6 +8,15 @@ pub fn now() -> String {
     datetime(SystemTime::now())
 }
 
+/// Now, in microseconds since 1970: how FastATP counts time.
+#[must_use]
+pub fn micros_now() -> i64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    i64::try_from(since.as_micros()).unwrap_or(i64::MAX)
+}
+
 /// A moment as a record says it. A moment before 1970 is said as 1970.
 #[must_use]
 pub fn datetime(moment: SystemTime) -> String {
@@ -67,6 +76,12 @@ mod tests {
         let before = UNIX_EPOCH - Duration::from_secs(5);
 
         assert_eq!(datetime(before), "1970-01-01T00:00:00.000Z");
+    }
+
+    #[test]
+    fn micros_count_up_from_1970() {
+        // 2026-01-01T00:00:00Z: the clock of any machine that builds this
+        assert!(micros_now() > 1_767_225_600_000_000);
     }
 
     #[test]
