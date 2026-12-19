@@ -1,0 +1,169 @@
+# Findings
+
+Geese exists to answer a question: is [FastATP](https://github.com/jacoblapenna/fastatp)
+worth building on for people, and not only for machines talking to
+machines? This file keeps the evidence, for and against, as it turns up.
+
+It has two halves, and both are written plainly:
+
+- **Where the peer design is plainly better** than an assistant that holds
+  every key and calls every service, with no record of what it did.
+- **Workarounds**: where Geese had to build around something.
+
+## How to read a workaround
+
+Each one says what is done and why, whose limit it is, what it costs, and
+what it says about FastATP.
+
+Whose limit it is matters most:
+
+- A workaround **where Geese meets MCP, OAuth or Docker** is the cost of
+  bridging to how services work today. It stays in one place, and the
+  product says so where you meet it: this piece exists because the
+  service is an MCP server and not a peer.
+- A workaround **between Geese's own peers**, where everything is FastATP,
+  counts against FastATP. These are the ones Geese is built to find.
+
+Nothing here is fixed by changing FastATP to suit Geese. FastATP's
+philosophy does not move to fit an application. If a finding shows a gap
+that FastATP could close in keeping with its own tenets, the entry says
+what the change would be.
+
+Every entry carries a status: **built** means the code is in this
+repository, and **designed** means the decision is made and the code is
+not written yet. A designed entry is a prediction, and it is corrected
+when the code says otherwise.
+
+## Where the peer design is plainly better
+
+### A peer has a name the moment it starts
+
+**Built.** `geese id --state <folder>` mints a key and prints a DID. That
+is the whole of becoming a peer: no account, no client registration, no
+server to ask, no domain. The name is the public key, so anything the peer
+signs can be checked by anyone who has the name, with no lookup.
+
+Compare what an MCP client needs before its first call to a service that
+wants a login: a registered client identity, a redirect address the
+service accepts, and a token the service issues and can take back. Every
+Geese peer skips all of it for every other Geese peer. Only the hop to an
+MCP server still needs it (see workaround 1).
+
+It also makes starting over cheap. Delete the state folder and the peer
+is gone; start again and a new one exists. Nothing has to be revoked
+anywhere, because every capability named the old key.
+
+## Workarounds
+
+### 1. Logging in to a service
+
+**Designed.**
+
+- **What.** Each service peer serves a small page of its own, bound to
+  the machine's loopback address, and the dashboard links to it. Logging
+  in to the MCP server behind that peer happens on that page, and so
+  does typing an API key. OAuth's redirect comes back to the same page.
+  Anything secret is typed into the container that keeps it. Everything
+  else is a signed record.
+- **Whose limit.** OAuth's and MCP's. FastATP has no part in it: a login
+  happens outside any record.
+- **Cost.** One more small web server per service, each a way in to that
+  peer's token if it is exposed. Services accept a plain-HTTP redirect
+  only to a loopback address, so a browser on another machine needs a
+  forwarded port, or to paste the address it ended on into the page. On
+  one machine there is nothing extra to do.
+- **What it says.** FastATP does nothing to make this better, and the
+  first thing a new user does with Geese is the part it cannot improve. A
+  service that was itself a peer would need no login, no page and no
+  container.
+
+An earlier design encrypted a pasted key in the dashboard to the service
+peer's public key and carried it there. It was dropped: FastATP has no
+way to hand a peer a secret, and should not grow one. Anything that moves
+a shared secret is built beside FastATP, never with it. Here the answer
+was not to move the secret at all.
+
+### 2. A client identity that needs a public web address
+
+**Designed.**
+
+- **What.** MCP's 2026-07-28 authorization rules identify a client by an
+  HTTPS address that serves a small document about it. A self-hosted
+  Geese has no public address, so an install names a document the Geese
+  project hosts, or one the operator hosts.
+- **Whose limit.** MCP's.
+- **Cost.** A hostname an install depends on at login. It is the
+  operator's setting, never a built-in default, and it sees no user
+  data, but it is one place that can break every login.
+- **What it says.** The incumbent assumes a client is a company with a
+  website. A person running their own peer is the case it did not plan
+  for.
+
+### 3. JSON carried as text
+
+**Designed.**
+
+- **What.** A tool's definition, a call's arguments and a service's
+  answer are kept in records as JSON text, not as record fields.
+- **Whose limit.** atproto's data model, which FastATP keeps: a record
+  holds no fractional numbers, and tool arguments do (`0.7`).
+- **Cost.** What is inside is opaque to anything that reads records
+  generally, the record's own schema cannot check it, and every reader
+  parses twice.
+- **What it says.** A real misfit for bridging MCP, where everything is
+  free-form JSON. It would not arise for a service designed as a peer,
+  which would choose whole-number fields.
+
+### 4. The audit trail is kept beside the repos, not in them
+
+**Designed.**
+
+- **What.** The user's peer keeps a signed proof of every record it
+  follows, in a store of its own.
+- **Whose limit.** atproto's, kept by FastATP: a repo is its present
+  state. A record that is overwritten or deleted is gone from it.
+- **Cost.** A second store, and a trail only as complete as what the
+  user's peer saw.
+- **What it says.** The pitch is chain of custody, and a repo alone does
+  not keep one over time. FastATP gives the proof, and the application
+  does the keeping. Whether that is the right split is one of the things
+  Geese is here to find out.
+
+### 5. A repo for every audience
+
+**Designed.**
+
+- **What.** Reading is granted per repo, never per record. So each set of
+  readers has its own repo: one between the concierge and each service,
+  and a new one for each request that goes out for bids.
+- **Whose limit.** FastATP's.
+- **Cost.** Many repos, each with its own key, readers and follower. More
+  to set up per request, and more to show the user without it reading as
+  sprawl.
+- **What it says.** Open. A throwaway repo is cheap and closes cleanly,
+  which may turn out to be a strength. To be judged once requests fan
+  out.
+
+### 6. Copies handed to the model
+
+**Designed.**
+
+- **What.** A request to a model carries copies of the tool definitions
+  and results it needs, with references to the originals.
+- **Whose limit.** Geese's own choice: a model peer and a service peer
+  never reach each other, so the model cannot read the originals.
+- **Cost.** The same bytes stored again each round.
+- **What it says.** Neutral. It is the price of sealing peers from each
+  other, and the references keep every copy checkable.
+
+### 7. The dashboard cannot start a peer
+
+**Designed.**
+
+- **What.** A `geese add` command, run on the host, creates and starts a
+  service peer's container. The dashboard manages a peer only once it
+  exists.
+- **Whose limit.** Docker's: starting a container needs the Docker
+  socket, which is root on the host, and a web page must not hold that.
+- **Cost.** Setup is split between a terminal and the dashboard.
+- **What it says.** Nothing about FastATP.

@@ -3,21 +3,25 @@ version: 2
 # release before proposing it, so a compromised release has time to be caught
 # and yanked first. Security updates ignore both and still arrive right away.
 #
-# Not covered by Dependabot, bumped by hand: uv itself (UV_VERSION in the
-# workflow and required-version in pyproject.toml) and the build backend
-# ([build-system] in pyproject.toml).
+# Not covered by Dependabot, bumped by hand: the two cargo tools the workflow
+# installs (CARGO_LLVM_COV_VERSION and CARGO_DENY_VERSION in test.yml).
 updates:
-  - package-ecosystem: uv
+  - package-ecosystem: cargo
     directory: /
     schedule:
       interval: monthly
     cooldown:
       default-days: 7
-    # update uv.lock only; the floors in pyproject.toml change by hand
-    versioning-strategy: lockfile-only
     groups:
-      python:
+      rust:
         patterns: ["*"]
+  - package-ecosystem: rust-toolchain
+    # rust-toolchain.toml at the repo root
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
   - package-ecosystem: github-actions
     directory: /
     schedule:

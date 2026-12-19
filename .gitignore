@@ -1,19 +1,8 @@
 # local, per-maintainer agent config; the shared seed is AGENTS.md
 CLAUDE.md
-.venv/
-__pycache__/
-*.pyc
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
+/target/
 .vscode/
-dist/
-build/
-*.egg-info/
-.coverage
-.coverage.*
-htmlcov/
-# minted identity state: pens, repos and service tokens never leave the machine
+# minted identity state: keys, repos and service tokens never leave the machine
 state/
 **/state/
 .env

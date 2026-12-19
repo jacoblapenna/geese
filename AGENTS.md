@@ -55,15 +55,23 @@ the pull request and proceed.
 | A hostname, port or model name as a default | A required setting, with `example.com` in the docs. |
 | A peer listening on `0.0.0.0` or a public address | A tunnel between the two peers that need it. |
 | An `if service == ...` branch in the service peer | Configuration for that MCP server. |
-| A change to the `fastatp` package to make Geese work | Compose around it. If that is impossible, open an issue on FastATP. |
+| A change to the `fastatp` crate to make Geese work | Compose around it and write the gap up in `FINDINGS.md`. If composing is impossible, open an issue on FastATP. |
 
 ## Ground rules
 
-- Geese depends on the released `fastatp` package. It never vendors or
-  patches it.
+- Geese is Rust, on the `fastatp` crate as released on crates.io. It never
+  vendors or patches it, and never depends on a checkout of it.
+- One binary. Every peer is `geese` with a different configuration.
+- No `unsafe` code. The workspace forbids it.
+- A peer returns its errors. No `unwrap`, `expect` or `panic!` outside
+  tests: a peer that panics stops answering.
+- A workaround is written up in [`FINDINGS.md`](FINDINGS.md) in the same
+  pull request that adds it, and so is anything the peer design made
+  plainly better. A piece that exists only because a service speaks MCP
+  says so where the user meets it.
 - Examples, tests and docs use generic identifiers only (`example.com`,
   `com.example.*`).
 - Keys, repos and tokens are machine state. They are never committed and
   never logged.
-- The brand's SVGs are written by `brand/make.py`. Change the drawing
-  there.
+- The brand's SVGs are written by `cargo xtask brand --write`. Change the
+  drawing in `xtask/src/brand.rs`.

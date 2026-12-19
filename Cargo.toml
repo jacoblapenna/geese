@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/geese", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Jacob Lapenna"]
+repository = "https://github.com/jacoblapenna/geese"
+# Geese is run from a clone or a container, never installed from crates.io.
+publish = false
+
+[workspace.dependencies]
+# FastATP as released on crates.io, never a checkout of it and never a patch.
+fastatp = "0.5.1"
+clap = { version = "4.6", features = ["derive"] }
+thiserror = "2"
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread"] }
+tempfile = "3.27"
+
+[workspace.lints.rust]
+# No unsafe code anywhere in Geese: `forbid` cannot be switched back on by an
+# attribute in a file.
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+# A peer that panics stops answering. Errors are returned.
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+[profile.release]
+# One binary is copied into every peer's image.
+lto = "thin"
+strip = true

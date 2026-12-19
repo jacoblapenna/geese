@@ -1,0 +1,7 @@
+# The exact Rust toolchain for CI, the images and local builds. rustup reads
+# this file from any directory in the repo, and Dependabot proposes bumps
+# (the rust-toolchain ecosystem in .github/dependabot.yml).
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy", "llvm-tools"]

@@ -23,18 +23,27 @@ composed from FastATP as released, that is an issue for
 
 ## What gates a merge
 
-The test suite is the only gate. Run what CI runs before you push:
+The checks are the only gate. Run what CI runs before you push:
 
 ```bash
-uv sync --locked --extra dev
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy geese
-uv run pytest --cov=geese --cov-report=term --cov-fail-under=85
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo llvm-cov --locked --workspace --all-targets --fail-under-lines 85
+cargo xtask brand
+cargo deny --locked check
 ```
 
-Dependencies are pinned by `uv.lock`, and Geese depends on FastATP as
-released on PyPI, never on a checkout of it.
+`cargo test --locked --workspace` runs the tests alone. The coverage and
+dependency checks need two tools, at the versions `.github/workflows/test.yml`
+names:
+
+```bash
+cargo install --locked cargo-llvm-cov cargo-deny
+```
+
+The Rust toolchain is pinned by `rust-toolchain.toml` and every crate by
+`Cargo.lock`. Geese depends on FastATP as released on crates.io, never on
+a checkout of it.
 
 An automated review should run on every pull request. It is advisory: no
 finding, on its own, blocks a merge, and you may disagree with any of them.
@@ -49,8 +58,15 @@ If no automated review ran on yours, say so in the pull request.
 
 Examples, tests and docs use generic identifiers only (`example.com`,
 `com.example.*`). The one exception is Geese's own record types, which
-are named under `here.geese.*` in every install (see `geese/records.py`).
+are named under `here.geese.*` in every install (see `NAMESPACE` in
+`crates/geese/src/lib.rs`).
 Keys, repos and service tokens are machine state and are never committed.
+
+## Findings
+
+[`FINDINGS.md`](FINDINGS.md) is part of the product. If your change works
+around something, or shows the peer design doing a thing plainly better
+than an agent with every key, add the entry in the same pull request.
 
 ## Reporting
 
