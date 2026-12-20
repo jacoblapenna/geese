@@ -147,10 +147,11 @@ a request to a key. The admitted reader reads the desk. A third peer on
 the same network, with a tunnel of its own that nobody admitted, gets no
 answer at all. The host listens on nothing outside the tunnel. And a
 reader evicted from the one desk it read is cut off at the note it had,
-with the host's interface left holding no peer. That last result has a
-condition: a reader that another desk on the same host still admits, or
-that the host itself reaches out to, keeps its tunnel, and a stream it
-had open with it (workaround 10).
+with the host's interface left holding no peer. A reader that another
+desk on the same host still admits keeps its tunnel, for that desk, and
+loses the stream it had open on the desk it was evicted from all the
+same: since FastATP 0.5.2 the server checks the record again before
+each frame.
 
 With MCP, the usual shape is one agent process holding every service's
 token, each good until someone remembers to revoke it at that service.
@@ -179,8 +180,7 @@ A quiet repo and a dead link look the same to whoever is listening, so
 when nothing at all has come for a while the copy asks again. A producer
 that is gone, or that refuses the reader and sends it nothing, is
 reported within that while plus the time allowed for an answer, and not
-at the next record, which may never come. Silence is the trigger: a
-stream that keeps delivering is never doubted (workaround 10).
+at the next record, which may never come.
 
 It also keeps its place in a small file. A signed state stays validly
 signed for ever, so a copy started again with nothing to compare against
@@ -491,6 +491,9 @@ meet, and a peer a service runs is one that can be found.
 
 ## Workarounds
 
+The numbers are not reused. A workaround that is gone was closed by
+FastATP itself, and is listed under "Closed by FastATP" at the end.
+
 ### 1. Logging in to a service
 
 **Built** for a key or a token that is typed (`geese::page`).
@@ -619,19 +622,8 @@ request and closed after it are still to come.
   readers are capability records inside it.
 - **Whose limit.** FastATP's, and by its own account: different
   listeners means different repos.
-- **Cost.** Many repos, each with a key, readers and a follower. And two
-  things FastATP left to the application:
-  - *Its reconciler knows one repo, and the WireGuard interface is
-    shared.* Revoking a reader in one repo takes its key off the
-    interface even while another repo on the same peer still admits it,
-    and reconciling one repo removes every other repo's readers. Geese
-    tells each change which keys the other desks admit, and reconciles
-    all desks together with code of its own. FastATP does this already
-    for its short-lived private channels, but inside `PeerApp`, where an
-    application cannot reach it.
-  - *A server's first repo is public to whoever reaches the server.*
-    With one repo that is right. With many, a peer admitted to any desk
-    can read the first repo. Geese keeps nothing private there.
+- **Cost.** Many repos, each with a key, readers and a follower. And one
+  thing that follows from it:
   - *A peer ends up with more than one name.* What a service peer
     writes is private to the user, so it goes in a
     desk, and a desk has its own key. The user's rules therefore name
@@ -644,12 +636,12 @@ request and closed after it are still to come.
   stranger gets, the reason anyone can read is a signed record sitting
   in the repo itself, and ending it leaves a signed revocation behind.
   An agent with every MCP token in one process has nothing like this.
-  But the building blocks assume one repo per peer or throwaway repos,
-  and a long-lived repo per audience, the shape FastATP's own rule leads
-  to, took careful code to hold together. Both gaps can be closed
-  without touching the philosophy (a reconciler across the repos a
-  server hosts, and a first repo that may be gated), and are to be
-  raised with FastATP; no public issue is open yet.
+  Holding a long-lived repo per audience together took careful code of
+  Geese's own until FastATP 0.5.2, which made it the supported shape:
+  its reconciler reads every repo a server hosts before it takes a key
+  off the shared interface, and a server's first repo can be gated.
+  Geese's own union reconcile and key pinning are deleted, and its
+  front repo, which is its name and holds nothing, admits nobody.
 
 ### 6. Copies handed to the model
 
@@ -750,44 +742,6 @@ stopped leaving the user's peer, and the limit is still FastATP's.
   Until it lands the wrapper is the honest form, because a list the
   lexicon cannot check is worse.
 
-### 10. A stream open at eviction runs on while the tunnel stands
-
-**Not worked around.** Pinned by a test
-(`known_gap_a_stream_open_at_eviction_runs_on_while_the_tunnel_stands`)
-that fails the day FastATP closes it.
-
-- **What.** FastATP's doorman checks a reader when it opens a stream or
-  fetches a repo, and not again. Evicting a reader deletes its
-  capability and refuses everything it asks from then on, but a stream
-  it already had open keeps delivering. What ends that stream is the
-  reader's WireGuard tunnel being taken down.
-- **Whose limit.** FastATP's. Its building blocks assume one gated repo
-  on an interface, as in workaround 5, and there evicting a reader
-  always takes its tunnel away. Geese puts every desk of a peer on one
-  shared interface, so a reader's key comes off only when the last desk
-  that admits it lets it go.
-- **Cost.** With a desk per audience, a peer admitted to two desks on
-  one host and evicted from one keeps its tunnel, for the other. So
-  does a peer the host itself reaches out to, to read that peer's
-  repos: the key stays on the interface for the host's own reading. If it
-  had a stream open on the first desk, it goes on receiving that desk's
-  new records until the stream breaks for some other reason. A reader
-  evicted from its only desk on a host loses the tunnel and the stream
-  with it. In the cast Geese ships, a service reads one desk on the
-  user's peer, so removing a service always cuts it off. The case that
-  leaks is a peer admitted to two desks on one host and taken off one.
-  No peer in the cast is in that place.
-- **What Geese does.** Nothing clever. The way to cut the stream from
-  the application is to stop hosting the desk and host it again, which
-  drops every reader and leaves two live handles on one repo. That is a
-  kludge on a security boundary, and it would hide the gap. The limit is
-  stated here and in the documentation for `Host::evict`.
-- **What it says.** A real gap, and FastATP's to close: the server that
-  holds the stream is the one that knows the capability is gone.
-  Dropping a subscriber when its capability is deleted is in keeping
-  with "absence is revocation", and needs no change to the philosophy.
-  To be raised with FastATP; no public issue is open yet.
-
 ### 11. The follower FastATP ships cannot see a deletion
 
 **Built** (`geese::watch`).
@@ -828,9 +782,7 @@ that fails the day FastATP closes it.
   the stream, fetches the producer's whole repo again and reopens,
   waiting no longer than a second set time for each answer
   (`Pace::patience`). An unreachable or refusing producer that sends
-  nothing then shows up as trouble within the two together. It is
-  silence that sets this off. A reader evicted while its stream keeps
-  delivering, which is workaround 10, is not found out this way.
+  nothing then shows up as trouble within the two together.
 - **Whose limit.** FastATP's. A `FrameSource` has no way to say "I have
   lost the producer and am trying", and no cheap way to ask "are you
   there, and am I current".
@@ -852,26 +804,6 @@ that fails the day FastATP closes it.
   connection to whoever is driving it, and a way to ask a producer for
   its latest commit through the same source. To be raised with FastATP;
   no public issue is open yet.
-
-### 13. A certificate store to read plain HTTP
-
-**Built** (the `Dockerfile`).
-
-- **What.** A peer's image carries the system's CA certificates. Peers
-  read each other over plain HTTP and WebSocket inside the WireGuard
-  tunnel, which is the encryption and the authentication, so no
-  certificate is ever checked. But FastATP's HTTP client fails to start
-  without a certificate store ("builder error"), so a peer in a minimal
-  image could not fetch another peer's repo.
-- **Whose limit.** FastATP's, through the HTTP library it uses.
-- **Cost.** One package in the image. A service peer that reaches its
-  service over https needs it anyway; a peer that only talks to other
-  peers does not, and carries it regardless.
-- **What it says.** Small, and found only by running in a real
-  container. The error names nothing useful, which cost more than the
-  fix. FastATP could build its tunnel client without a certificate
-  store, or say what is missing. To be raised with FastATP; no public
-  issue is open yet.
 
 ### 14. Geese speaks MCP with a client of its own
 
@@ -1197,3 +1129,24 @@ which no service running a peer of its own could ever have shared.
   nothing else of the user's. That is the argument for the peer design
   made by the thing it replaces.
 
+## Closed by FastATP
+
+Each of these was found building Geese, written up as a todo for
+FastATP, and fixed there without moving its philosophy. Geese's code
+for it is deleted. This is the loop Geese exists to run.
+
+- **Workaround 5, in part (0.5.2).** A reconciler that knew one repo
+  cut a reader's tunnel to every other repo on the same interface, and
+  a server's first repo was always public. Geese pinned keys by hand
+  and reconciled all its desks with code of its own. Now FastATP's
+  reconciler settles every repo a server hosts, and the front repo is
+  gated.
+- **Workaround 10 (0.5.2).** An evicted reader's open stream kept
+  delivering while its tunnel stood for another desk. Geese did not
+  work around it and pinned it with a test that would fail the day it
+  was fixed. It failed. The server now checks the capability again
+  before a frame, and the test asserts the stream ends.
+- **Workaround 13 (0.5.2).** FastATP's HTTP client would not start
+  without a certificate store, even for plain HTTP in a tunnel, so
+  every image carried one. The image that only reads peers through a
+  tunnel now has none, and `tests/tunnel/run.sh` passes with it.

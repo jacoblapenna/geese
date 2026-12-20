@@ -13,7 +13,7 @@ publish = false
 
 [workspace.dependencies]
 # FastATP as released on crates.io, never a checkout of it and never a patch.
-fastatp = "0.5.1"
+fastatp = "0.5.2"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 # A peer's config file is TOML. A peer reads its own and never writes it.

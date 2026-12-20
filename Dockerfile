@@ -21,12 +21,12 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # as they stand on the day of the build, on purpose: a rebuild picks up
 # Debian's security fixes. The base image is what is pinned.
 #
-# ca-certificates: FastATP's HTTP client will not start without a
-# certificate store, even to read a peer over plain HTTP inside the tunnel.
-# A peer that reaches a service over https needs it anyway.
+# No certificate store here: peers read each other over plain HTTP
+# inside the tunnel, where the key is the check. An image whose peer
+# reaches something over https adds one below.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS base
 RUN apt-get update \
- && apt-get install -y --no-install-recommends wireguard-tools iproute2 ca-certificates \
+ && apt-get install -y --no-install-recommends wireguard-tools iproute2 \
  && rm -rf /var/lib/apt/lists/*
 
 # For tests/tunnel only, and built only when asked for by name.
@@ -37,10 +37,12 @@ ENTRYPOINT ["tunnel_pair"]
 # A model peer or a service peer that runs in a container on the user's
 # own machine, with its page carried to a port Docker can publish: see
 # docker/standin. A service peer run from this one has an MCP server
-# that needs no runtime of its own.
+# that needs no runtime of its own. ca-certificates is for what such a
+# peer reaches over https: a model's API, or the registry a server's
+# package comes from.
 FROM base AS standin
 RUN apt-get update \
- && apt-get install -y --no-install-recommends socat \
+ && apt-get install -y --no-install-recommends socat ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/geese /usr/local/bin/geese
 COPY docker/standin /usr/local/bin/standin
@@ -83,5 +85,9 @@ ENTRYPOINT ["geese"]
 # every capability dropped but NET_ADMIN, as tests/tunnel/compose.yml
 # does: root in name, with one privilege.
 FROM base AS peer
+# for a model's API or an MCP server reached over https
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/geese /usr/local/bin/geese
 ENTRYPOINT ["geese"]

@@ -11,8 +11,8 @@
 //! A [`Host`] is the peer as it serves them: one server, one WireGuard
 //! interface, a front repo and any number of desks.
 //!
-//! - **The front repo** is the peer's own identity, and every peer that
-//!   can reach this host at all can read it. Nothing private goes there.
+//! - **The front repo** is the peer's own identity: its key is the
+//!   peer's name. It holds nothing and admits nobody.
 //! - **A desk** is read only by the peers admitted to it, and each is
 //!   told apart by the tunnel it arrives through. A reader of one desk
 //!   cannot read the next.
@@ -21,9 +21,11 @@
 //! desk, which is the user-visible, signed reason, and a peer on the
 //! WireGuard interface, which is the teeth. [`Host::admit`] and
 //! [`Host::evict`] change both, record first, and [`Host::reconcile`]
-//! makes the interface match the records again after a crash.
+//! makes the interface match the records again after a crash. The
+//! desks share the one interface, and FastATP's reconciler reads every
+//! repo its server hosts before it takes a key off.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::net::Ipv6Addr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -144,7 +146,7 @@ impl Host {
         let did = front.did().to_owned();
         // a caller is named by the tunnel it arrives through, and by
         // nothing a request says about itself
-        let server = PeerServer::builder(front).tunnel_callers().build();
+        let server = PeerServer::builder(front).tunnel_callers().gated().build();
         let host = Host {
             did,
             state: state.to_owned(),
@@ -174,7 +176,7 @@ impl Host {
         &self.server
     }
 
-    /// The front repo. Every peer admitted to any desk here can read it.
+    /// The front repo. Nobody is admitted to it.
     #[must_use]
     pub fn front(&self) -> RepoHandle {
         self.server.primary()
@@ -327,8 +329,7 @@ impl Host {
             return Err(HostError::NotAKey(reader.did.clone()));
         }
         let _one_at_a_time = self.admitting.lock().await;
-        let pinned = self.keys_admitted_outside(desk).await;
-        self.reconciler(handle, pinned)
+        self.reconciler(handle)
             .grant(&reader.did, Grant::by_key(&reader.wg_public_key))
             .await?;
         Ok(())
@@ -340,13 +341,9 @@ impl Host {
     /// this peer reaches out to it.
     /// Answers whether it was a reader.
     ///
-    /// From here on the reader is refused whatever it asks of this desk.
-    /// A stream it already had open is ended by its tunnel going, and
-    /// its tunnel stays while another desk here still admits its key, or
-    /// while this peer reaches out to it ([`reach`](Self::reach)). Such
-    /// a reader keeps that stream until it breaks: FastATP checks a
-    /// reader when a stream opens and not again (`FINDINGS.md`,
-    /// workaround 10).
+    /// From here on the reader is refused whatever it asks of this desk,
+    /// and a stream it already had open on it is ended, whether or not
+    /// its tunnel stays for another desk.
     ///
     /// # Errors
     ///
@@ -355,11 +352,7 @@ impl Host {
     pub async fn evict(&self, desk: &str, did: &str) -> Result<bool, HostError> {
         let handle = self.needed_desk(desk)?;
         let _one_at_a_time = self.admitting.lock().await;
-        let pinned = self.keys_admitted_outside(desk).await;
-        let revoked = self
-            .reconciler(handle, pinned)
-            .revoke(did, "evicted")
-            .await?;
+        let revoked = self.reconciler(handle).revoke(did, "evicted").await?;
         Ok(revoked.is_some())
     }
 
@@ -373,76 +366,42 @@ impl Host {
     /// When the interface cannot be read or changed.
     pub async fn reconcile(&self) -> Result<Reconciled, HostError> {
         let _one_at_a_time = self.admitting.lock().await;
-        let mut wanted: BTreeMap<String, String> = BTreeMap::new();
-        for (name, _) in self.desks() {
-            let Some(handle) = self.open_desk(&name) else {
-                continue;
-            };
-            for reader in readers_of(&handle).await {
-                // a key that derives no address admits nobody
-                let allowed = WireGuardPeer::new(reader.wg_public_key.as_str())
-                    .and_then(|peer| peer.allowed_ips());
-                if let Ok(allowed_ips) = allowed {
-                    wanted.insert(reader.wg_public_key, allowed_ips);
-                }
-            }
-        }
-        let reached = self.reached();
-        let held = self.interface.peers()?;
-        let mut changed = Reconciled::default();
-        for (key, allowed_ips) in &wanted {
-            if held.get(key) != Some(allowed_ips) {
-                self.interface.add_peer(key, allowed_ips)?;
-                changed.added.push(key.clone());
-            }
-        }
+        let before = self.interface.peers()?;
+        // every desk is settled by one reconcile: the server knows them all
+        self.reconciler(self.front()).reconcile().await?;
         // a peer this one reaches that has gone from the interface is
         // put back, with where it is sent to
-        for (key, endpoint) in &reached {
-            if held.contains_key(key) || wanted.contains_key(key) {
+        for (key, endpoint) in &self.reached() {
+            if before.contains_key(key) {
                 continue;
             }
             let allowed = WireGuardPeer::new(key.as_str()).and_then(|peer| peer.allowed_ips());
             if let Ok(allowed_ips) = allowed {
                 self.interface.add_peer(key, &allowed_ips)?;
-                changed.added.push(key.clone());
             }
             if let Some(endpoint) = endpoint {
                 self.interface.set_endpoint(key, endpoint)?;
             }
         }
-        let stray = |key: &&String| !wanted.contains_key(*key) && !reached.contains_key(*key);
-        for key in held.keys().filter(stray) {
-            self.interface.remove_peer(key)?;
-            changed.removed.push(key.clone());
-        }
-        Ok(changed)
+        let after = self.interface.peers()?;
+        let only = |these: &BTreeMap<String, String>, those: &BTreeMap<String, String>| {
+            let new = these
+                .iter()
+                .filter(|(key, ips)| those.get(*key) != Some(ips));
+            new.map(|(key, _)| key.clone()).collect()
+        };
+        Ok(Reconciled {
+            added: only(&after, &before),
+            removed: only(&before, &after),
+        })
     }
 
-    /// The WireGuard keys admitted by every desk but this one, and the
-    /// keys this peer reaches out to. A change to one desk must leave
-    /// them on the interface: FastATP's reconciler
-    /// knows one repo, and the interface is shared by all.
-    async fn keys_admitted_outside(&self, desk: &str) -> BTreeSet<String> {
-        let mut keys: BTreeSet<String> = self.reached().into_keys().collect();
-        for (name, _) in self.desks() {
-            if name == desk {
-                continue;
-            }
-            if let Some(handle) = self.open_desk(&name) {
-                keys.extend(
-                    readers_of(&handle)
-                        .await
-                        .into_iter()
-                        .map(|r| r.wg_public_key),
-                );
-            }
-        }
-        keys
-    }
-
-    fn reconciler(&self, desk: RepoHandle, pinned: BTreeSet<String>) -> Reconciler {
-        Reconciler::new(desk, self.interface.clone(), KeyResolver).pinned(pinned)
+    /// A reconciler that writes in `desk`. The peers this one reaches
+    /// out to are on the interface for its own reading, and no record
+    /// explains them, so they are pinned.
+    fn reconciler(&self, desk: RepoHandle) -> Reconciler {
+        let reached = self.reached().into_keys();
+        Reconciler::new(desk, self.interface.clone(), KeyResolver).pinned(reached)
     }
 }
 

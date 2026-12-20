@@ -739,9 +739,9 @@ checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
 
 [[package]]
 name = "fastatp"
-version = "0.5.1"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f510f6a6f8d8bb11a995c70d2a0aeead0adb9b9505511ada5da8eafd7f60a30f"
+checksum = "788e50612ca32b235a0cd11b232d8dda74807e4a2e88f75d9fdf74c874aedd99"
 dependencies = [
  "async-channel",
  "async-lock",
@@ -750,20 +750,26 @@ dependencies = [
  "fastatp-core",
  "fastatp-macros",
  "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "log",
  "reqwest",
  "rusqlite",
+ "rustls",
+ "rustls-native-certs",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.30.0",
 ]
 
 [[package]]
 name = "fastatp-core"
-version = "0.5.1"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2a3a272ba6e07871eff89f24ff9da4cf1c5f5dba6a7b09371b1e7db135bbb0a"
+checksum = "b6112ff5b5baafdfc35693e568e6f197c9ad5c0012763ea4f00c1229e354c022"
 dependencies = [
  "bs58",
  "data-encoding",
@@ -780,9 +786,9 @@ dependencies = [
 
 [[package]]
 name = "fastatp-macros"
-version = "0.5.1"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4359470b8d7cce5b4ff45c853f0f82640531a965cec73c603ed00c2e54e1ffc0"
+checksum = "0f01ffb956e3cc250c18343f8b0f098e34165a1397e0cd36e89d1198bf5c79d3"
 dependencies = [
  "proc-macro2",
  "quote",
