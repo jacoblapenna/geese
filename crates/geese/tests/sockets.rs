@@ -2,7 +2,8 @@
 //!
 //! Loopback stands in for the tunnel's address, which shows two things:
 //! the serving and reading code works over TCP and a WebSocket, and a
-//! caller that did not come through a tunnel reads nothing a peer keeps.
+//! caller that did not come through a tunnel reads only a repo hosted for
+//! anyone, which a Geese peer has none of.
 
 #![allow(
     clippy::unwrap_used,
@@ -79,8 +80,8 @@ fn current(following: &Following) -> bool {
     following.held.is_some() && following.trouble.is_none()
 }
 
-/// A repo of the test's own that anyone who reaches the host may read.
-/// Loopback names no caller, so nothing a peer keeps is read over it.
+/// A repo of the test's own, hosted for anyone who reaches the host.
+/// Loopback names no caller, so it is the only kind read over it.
 async fn open_to_all(host: &Host) -> RepoHandle {
     let signer = Signer::generate(SIGNING_ALGORITHM);
     let did = signer.did_key();
