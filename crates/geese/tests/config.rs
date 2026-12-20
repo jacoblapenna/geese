@@ -256,7 +256,12 @@ fn what_a_role_needs_is_asked_for_by_name() {
             .map(|kept| format!("{kept}\n"))
             .collect()
     };
-    assert!(refused(top, &without("model")).contains("no model under [peers]"));
+    // a peer nothing is added to yet names nobody, and is still a peer
+    let alone = format!("[dashboard]{}", USER.split_once("[dashboard]").unwrap().1);
+    let alone = Config::parse(&file(top, &alone)).unwrap();
+    assert!(alone.role.peers().is_empty());
+    let unthinking = Config::parse(&file(top, &without("model"))).unwrap();
+    assert_eq!(unthinking.role.peers(), ["time", "fetch"]);
     let no_page: String = USER.split("[dashboard]").next().unwrap().to_owned();
     assert!(refused(top, &no_page).contains("no [dashboard] table"));
 
@@ -265,7 +270,7 @@ fn what_a_role_needs_is_asked_for_by_name() {
     let unnamed: String = USER.split("[peers]").nth(1).unwrap().to_owned();
     let unnamed = unnamed.split("[pages]").nth(1).unwrap();
     let said = refused(top, &format!("[pages]{unnamed}"));
-    assert!(said.contains("no [peers] table"), "{said}");
+    assert!(said.contains("which [peers] does not name"), "{said}");
 
     // a model peer and a service peer are connected on a page of their
     // own, and say where it listens

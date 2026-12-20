@@ -379,7 +379,10 @@ fn running(state: &State, look: &Look, t: &Theme, dark: bool) -> El {
         }
         list = list.child(adding(state, t, dark));
     } else {
-        if look.asks.is_empty() {
+        if look.model.is_none() {
+            let none = "No model is added yet. Nothing can be asked until one is.";
+            list = list.child(note(none, t.text).key("no-model"));
+        } else if look.asks.is_empty() {
             list = list.child(note("Nothing asked yet.", t.text_secondary));
         }
         for ask in &look.asks {

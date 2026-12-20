@@ -127,7 +127,10 @@ archive = "/archive"          # the trail: proofs of what this peer signed or re
 Nothing in the file has a default that names a place, and it holds no
 peer's key and no secret two peers share: a peer mints its keys the first
 time it starts. Only the user's peer
-names other peers, and it shares no folder with any of them. A model
+names other peers, and it shares no folder with any of them. It may name
+none yet: with no `[peers]` it starts on an empty dashboard, and with
+services and no model it reads and rules them and refuses every ask,
+since nobody would work on one. A model
 peer's file and a service peer's file name nobody: each has `[page]`,
 the loopback address its own page listens on, and waits there.
 

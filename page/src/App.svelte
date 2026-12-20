@@ -64,7 +64,7 @@
       .sort((one, other) => one.call.createdAt.localeCompare(other.call.createdAt)),
   );
   const peers = $derived(
-    held
+    held?.model
 ? [{ name: 'Model', reading: held.model }] : [],
   );
   const kept = $derived((held?.archive.repos ?? []).reduce((sum, repo) => sum + repo.bytes, 0));

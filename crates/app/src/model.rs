@@ -44,6 +44,9 @@ pub struct Look {
     pub asks: Vec<Ask>,
     /// Each service as it is read.
     pub services: Vec<Service>,
+    /// The model as it is read, once one is added.
+    #[serde(default)]
+    pub model: Option<serde_json::Value>,
 }
 
 /// One thing the user asked for, and how it stands.
@@ -265,6 +268,7 @@ pub fn sample() -> Phase {
             ask("b", "What time is it in Auckland?", "working", None, waiting),
             ask("a", "And an hour ago?", "done", Some("It was 09:41 on Saturday."), done),
         ],
+        "model": {},
         "services": [{
             "name": "clock",
             "trouble": null,

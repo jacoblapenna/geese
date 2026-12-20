@@ -47,7 +47,9 @@
 //! Only the user's peer names other peers. `[peers]` gives the model
 //! and each service a name of the user's own choosing, and `[pages]`
 //! says where each one's own page is: the page the user is sent to, to
-//! connect it (see [`connect`](crate::connect)). A model peer and a
+//! connect it (see [`connect`](crate::connect)). Both are left out by
+//! a peer nothing is added to yet: with no model it signs rules and
+//! reads its services, and nothing can be asked. A model peer and a
 //! service peer name nobody: each learns of the user's peer when it is
 //! connected on its page, and of no other peer ever. So each has
 //! `[page]`, the loopback address that page listens on.
@@ -134,8 +136,9 @@ pub enum Role {
     /// The user's peer: the pen, the archive, the dashboard, and the
     /// loop that works on what the user asks.
     User {
-        /// The model peer's name.
-        model: String,
+        /// The model peer's name, once one is added: until then the
+        /// peer signs rules and reads services, and nothing can be asked.
+        model: Option<String>,
         /// The service peers' names.
         services: Vec<String>,
         /// Where the own page of the model and of each service is, by
@@ -190,7 +193,7 @@ impl Role {
                 model, services, ..
             } => {
                 let services = services.iter().map(String::as_str);
-                std::iter::once(model.as_str()).chain(services).collect()
+                model.iter().map(String::as_str).chain(services).collect()
             }
             Role::Model { .. } | Role::Service { .. } => Vec::new(),
         }
@@ -441,15 +444,11 @@ impl Config {
                         "gives [concierge] rounds as 0: an ask needs at least one",
                     ));
                 }
-                let peers = peers.ok_or_else(|| {
-                    says("has no [peers] table, and the user's peer needs one: it names the model")
-                })?;
-                let model = peers.model.ok_or_else(|| {
-                    says("names no model under [peers], and the user's peer needs one")
-                })?;
+                // a peer nothing is added to yet names nobody
+                let (model, services) = peers.map_or((None, None), |p| (p.model, p.services));
                 Role::User {
                     model,
-                    services: peers.services.unwrap_or_default(),
+                    services: services.unwrap_or_default(),
                     pages: pages.unwrap_or_default(),
                     listen: table.listen,
                     archive: table.archive,

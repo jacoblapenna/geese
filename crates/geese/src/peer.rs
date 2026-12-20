@@ -63,7 +63,7 @@ use crate::archive::{Archive, ArchiveError};
 use crate::concierge::{Concierge, ConciergeError};
 use crate::config::{Config, ModelConfig, Role, ServerConfig};
 use crate::connect::{ConnectError, Connections, Hello, USER};
-use crate::dashboard::{Dashboard, DashboardError, ServiceView, Views};
+use crate::dashboard::{Dashboard, DashboardError, ModelView, ServiceView, Views};
 use crate::door::{self, Door};
 use crate::host::{Host, HostError, Reader};
 use crate::inference::{Inference, InferenceError, ModelError, OpenAi, Rote};
@@ -397,7 +397,8 @@ impl Peer {
             Role::User {
                 model, services, ..
             } => {
-                let mut desks = vec![MAIN.to_owned(), REPORT.to_owned(), requests_desk(model)];
+                let mut desks = vec![MAIN.to_owned(), REPORT.to_owned()];
+                desks.extend(model.iter().map(|model| requests_desk(model)));
                 desks.extend(services.iter().map(|service| calls_desk(service)));
                 desks
             }
@@ -444,7 +445,10 @@ impl Peer {
                         hello: hello(&desk)?,
                     })
                 };
-                let mut seats = vec![seat_of(model, "model", requests_desk(model))?];
+                let mut seats = Vec::new();
+                if let Some(model) = model {
+                    seats.push(seat_of(model, "model", requests_desk(model))?);
+                }
                 for service in services {
                     seats.push(seat_of(service, "service", calls_desk(service))?);
                 }
@@ -546,13 +550,15 @@ impl Peer {
                 say(&format!(
                     "the model and each service are connected at http://{at}/connect"
                 ));
-                let thinker = seat.meet(model, "model", &say).await?;
+                let thinker = match model {
+                    Some(model) => Some((model, seat.meet(model, "model", &say).await?)),
+                    None => None,
+                };
                 // read by this peer alone: the main repo, where the
                 // user asks and says what each service may do, and how
                 // the work on each ask stands
                 let main = seat.desk(MAIN, &[]).await?;
                 let report = seat.desk(REPORT, &[]).await?;
-                let requests = seat.desk(&requests_desk(model), &[&thinker]).await?;
                 let archive = Archive::open(archive)?;
                 let mut user = User::new(main.clone(), archive.clone());
                 let mut seats = Vec::new();
@@ -567,38 +573,44 @@ impl Peer {
                 // reads this peer's own repos where they are kept, and
                 // files what it writes in the same archive
                 let own = |desk: &RepoHandle| Shelf::Own(desk.clone(), asked.clone());
-                let proposals = seat.watch(&ground, &thinker, tempo)?;
-                let mut concierge = Concierge::new(
-                    main,
-                    asked.clone(),
-                    report.clone(),
-                    requests.clone(),
-                    proposals,
-                );
-                concierge = concierge.filing(archive).deciding_with(user.deciding());
                 let follow = |peer: &Hello| -> Result<Watch, PeerError> {
                     Ok(user.follow(&peer.repo, ground.source(peer)?, tempo.pace)?)
                 };
                 let mut views = Views {
                     report: own(&report),
-                    requests: own(&requests),
-                    proposals: follow(&thinker)?,
+                    model: None,
                     services: Vec::new(),
                 };
+                // with no model added there is nobody to ask, so no
+                // loop: the pen, the rules and the services are all here
+                let mut concierge = None;
+                if let Some((model, thinker)) = &thinker {
+                    let requests = seat.desk(&requests_desk(model), &[thinker]).await?;
+                    views.model = Some(ModelView {
+                        requests: own(&requests),
+                        proposals: follow(thinker)?,
+                    });
+                    let proposals = seat.watch(&ground, thinker, tempo)?;
+                    let asked = asked.clone();
+                    let loops = Concierge::new(main, asked, report.clone(), requests, proposals);
+                    concierge = Some(loops.filing(archive).deciding_with(user.deciding()));
+                }
                 for (name, service, calls) in seats {
                     views.services.push(ServiceView {
                         name: name.clone(),
                         work: own(&calls),
                         service: follow(&service)?,
                     });
-                    let watch = seat.watch(&ground, &service, tempo)?;
-                    concierge = concierge.with_service(name, calls, watch);
+                    if let Some(loops) = concierge.take() {
+                        let watch = seat.watch(&ground, &service, tempo)?;
+                        concierge = Some(loops.with_service(name, calls, watch));
+                    }
                 }
                 if let Some(rounds) = rounds {
-                    concierge = concierge.with_rounds(*rounds);
+                    concierge = concierge.map(|loops| loops.with_rounds(*rounds));
                 }
                 if let Some(age) = starting_within {
-                    concierge = concierge.starting_within(*age);
+                    concierge = concierge.map(|loops| loops.starting_within(*age));
                 }
                 let page = Dashboard::new(Arc::new(user), views)?;
                 if let Front::Door(door) = &front {
@@ -606,7 +618,12 @@ impl Peer {
                 }
                 view = Some(page);
                 say(&format!("the dashboard is at http://{at}"));
-                tokio::spawn(async move { PeerError::from(concierge.run().await) })
+                tokio::spawn(async move {
+                    match concierge {
+                        Some(concierge) => PeerError::from(concierge.run().await),
+                        None => std::future::pending().await,
+                    }
+                })
             }
             Role::Model { model, .. } => {
                 // a model that cannot be asked is said now, not when
