@@ -95,6 +95,10 @@ fn what_a_service_peer_cannot_run_is_refused_with_what_it_is() {
         ("clock other", "1.0.0"),
         ("@example/clock/more", "1.0.0"),
         ("clock", "^1.0.0"),
+        // npm reads a version with fewer than three numbers as a range
+        ("clock", "1"),
+        ("clock", "1.2"),
+        ("clock", "1.2.x"),
         ("clock", "latest"),
         ("clock", ""),
     ] {
@@ -109,12 +113,40 @@ fn what_a_service_peer_cannot_run_is_refused_with_what_it_is() {
     scoped["packages"][0]["registryType"] = json!("pypi");
     assert!(refused(&scoped).contains("not a package's name"));
 
+    // and a version with more after its three numbers is still one
+    assert!(registry::plan(&package("clock", "1.0.0-rc.1+build5")).is_ok());
+
     let mut argued = package("clock", "1.0.0");
     argued["packages"][0]["packageArguments"] = json!([{ "name": "root", "isRequired": true }]);
     assert!(refused(&argued).contains("an argument (\"root\")"));
-    let mut odd = package("clock", "1.0.0");
-    odd["packages"][0]["environmentVariables"] = json!([{ "name": "A=B" }]);
-    assert!(refused(&odd).contains("not an environment variable's name"));
+    // what a service peer's config would refuse is refused here
+    for (variables, why) in [
+        (
+            json!([{ "name": "A=B" }]),
+            "not an environment variable's name",
+        ),
+        (json!([{ "name": "PATH", "default": "/tmp" }]), "is PATH or"),
+        (
+            json!([{ "name": "HOME", "isRequired": true }]),
+            "is PATH or",
+        ),
+        (
+            json!([{ "name": "ZONE", "default": "UTC" }, { "name": "ZONE", "isSecret": true }]),
+            "named twice",
+        ),
+        (
+            json!([{ "name": "KEY", "isSecret": "yes", "default": "k" }]),
+            "whether KEY is a secret",
+        ),
+        (
+            json!([{ "name": "ZONE", "default": "U\0TC" }]),
+            "value for ZONE is not text",
+        ),
+    ] {
+        let mut odd = package("clock", "1.0.0");
+        odd["packages"][0]["environmentVariables"] = variables;
+        assert!(refused(&odd).contains(why), "{why}: {}", refused(&odd));
+    }
 }
 
 #[tokio::test]

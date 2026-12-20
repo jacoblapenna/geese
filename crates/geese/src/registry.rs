@@ -105,12 +105,20 @@ fn is_package(name: &str, npm: bool) -> bool {
     }
 }
 
-/// Whether `version` is one version and not a range or a tag: it starts
-/// with a digit.
-fn is_pinned(version: &str) -> bool {
+/// Whether `version` is one version and not a range or a tag. For npm
+/// that is three numbers and whatever follows a hyphen or a plus: npm
+/// reads `1` and `1.2` as ranges. For PyPI, `==` is exact for any
+/// version, which starts with a digit.
+fn is_pinned(version: &str, npm: bool) -> bool {
     let rest = |c: char| c.is_ascii_alphanumeric() || ".+-".contains(c);
+    let number = |part: &str| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit());
+    let core = version.split(['-', '+']).next().unwrap_or_default();
+    let whole = core.split('.').count() == 3 && core.split('.').all(number);
     let first = version.chars().next();
-    version.len() <= 64 && first.is_some_and(|c| c.is_ascii_digit()) && version.chars().all(rest)
+    version.len() <= 64
+        && first.is_some_and(|c| c.is_ascii_digit())
+        && version.chars().all(rest)
+        && (whole || !npm)
 }
 
 /// How a service peer would run the registry entry `entry`: the
@@ -160,7 +168,7 @@ pub fn plan(entry: &Value) -> Result<Found, RegistryError> {
     };
     let (identifier, version) = (text(package, "identifier"), text(package, "version"));
     let npm = package["registryType"] == "npm";
-    if !is_package(&identifier, npm) || !is_pinned(&version) {
+    if !is_package(&identifier, npm) || !is_pinned(&version, npm) {
         return Err(unrunnable(format!(
             "its package is named {identifier:?} at version {version:?}, which is not a \
              package's name and a pinned version"
@@ -208,14 +216,30 @@ pub fn plan(entry: &Value) -> Result<Found, RegistryError> {
         .flatten();
     for variable in variables {
         let named = text(variable, "name");
-        if !is_secret_name(&named) {
+        let short = named.chars().take(100).collect::<String>();
+        // held to what a service peer's config takes, so that what is
+        // found here is never refused when the peer is started
+        let taken = found.environment.contains_key(&named) || found.typed.contains(&named);
+        if !is_secret_name(&named) || ["PATH", "HOME"].contains(&named.as_str()) || taken {
             return Err(unrunnable(format!(
-                "it reads {:?}, which is not an environment variable's name",
-                named.chars().take(100).collect::<String>()
+                "it reads {short:?}, which is not an environment variable's name, is PATH or \
+                 HOME, or is named twice"
             )));
         }
-        let secret = variable["isSecret"] == true;
+        let secret = match &variable["isSecret"] {
+            Value::Null => false,
+            Value::Bool(secret) => *secret,
+            _ => {
+                return Err(unrunnable(format!(
+                    "it does not say whether {short} is a secret"
+                )));
+            }
+        };
         match variable["default"].as_str() {
+            // a program's environment holds no NUL
+            Some(default) if default.contains('\0') => {
+                return Err(unrunnable(format!("its value for {short} is not text")));
+            }
             Some(default) if !secret => drop(found.environment.insert(named, default.to_owned())),
             _ if secret || variable["isRequired"] == true => found.typed.push(named),
             _ => {}
