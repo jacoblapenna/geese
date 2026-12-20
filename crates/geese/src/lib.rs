@@ -25,6 +25,7 @@ pub mod mcp;
 pub mod page;
 pub mod peer;
 pub mod records;
+pub mod registry;
 pub mod rules;
 pub mod serve;
 pub mod service;

@@ -1121,7 +1121,7 @@ which no service running a peer of its own could ever have shared.
 
 ### 23. A container's port carried to a peer's own page
 
-**Built** (`tests/app/compose.yml`).
+**Built** (`docker/standin`, the entrypoint of the `standin` images).
 
 - **What.** A model peer or a service peer in a container runs `socat`
   beside the peer: one port on the container's own address is carried
@@ -1139,4 +1139,32 @@ which no service running a peer of its own could ever have shared.
 - **What it says.** Nothing about FastATP. The page is not a peer
   talking to a peer: it is where a person meets a service, as a login
   page is.
+
+### 24. A registry entry says how to run a server, and Geese does not take its word
+
+**Built** (`geese::registry`).
+
+- **What.** To add a service, Geese asks an MCP registry for a server by
+  name. Of the entry it uses the package's name, its version, and the
+  names of the environment variables the server reads. It builds the
+  command itself (`npx -y name@version` or `uvx name==version`), holds
+  the name and version to the letters such things are made of, and
+  refuses a path, a URL, an option, a range or a tag. What the entry
+  says of how to run it (`runtimeHint`, `runtimeArguments`) is not
+  read.
+- **Whose limit.** MCP's. A server is a program somebody else wrote,
+  fetched at the moment it is started, and a registry entry is that
+  somebody's description of it. A peer would be a DID and a signed repo
+  of the tools it offers: there would be nothing to fetch and nothing
+  to run.
+- **Cost.** Servers that must be started with an argument, that are
+  offered only at a URL, or that come as a container image cannot be
+  added yet. The package is fetched from npm or PyPI each time the
+  container starts, so the service peer needs a way out to those, and
+  starts as slowly as the download. The version is pinned; the
+  package's own dependencies are whatever its author left loose.
+- **What it says.** Where the program runs is the part Geese can do
+  something about: in one container, with one service's secret and
+  nothing else of the user's. That is the argument for the peer design
+  made by the thing it replaces.
 

@@ -1,0 +1,22 @@
+#!/bin/sh
+# What a model peer or a service peer is started by when it runs in a
+# container on the user's own machine.
+#
+# This exists because the peer is in a container, and for no other
+# reason. A peer serves its own page on loopback only, because what is
+# typed there is a secret. A container's loopback is not the machine's,
+# and a port Docker publishes arrives at the container's own address.
+# So port 8080 on that address is carried to the page, and whoever
+# starts the container publishes 8080 on the machine's loopback and
+# nowhere else. A peer on a machine of its own needs none of this.
+#
+#   PAGE   the peer's `[page] listen`, as host:port
+#
+# The peer's config file is mounted at /config.toml.
+set -eu
+if [ -z "${PAGE:-}" ]; then
+    echo "standin: PAGE is not set: it is the [page] listen of /config.toml" >&2
+    exit 64
+fi
+socat TCP-LISTEN:8080,fork,reuseaddr "TCP:$PAGE" &
+exec geese run --config /config.toml

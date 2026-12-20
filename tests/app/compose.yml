@@ -18,16 +18,10 @@ x-peer: &peer
   # the tunnel's addresses are IPv6, which Docker turns off by default
   sysctls: {net.ipv6.conf.all.disable_ipv6: 0}
   init: true
-  # Here because the peer is in a container, and for no other reason. A
-  # peer serves its own page on loopback only, and a container's
-  # loopback is not this machine's: so one port on the container's own
-  # address is carried to the page, and Docker publishes that port on
-  # this machine's loopback and nowhere else. A peer run on a machine of
-  # its own needs none of this.
-  entrypoint:
-    - sh
-    - -c
-    - socat TCP-LISTEN:8080,fork,reuseaddr "TCP:$$PAGE" & exec geese run --config /config.toml
+  # the peer as it is started in a container on the user's machine:
+  # docker/standin carries port 8080 to the peer's own page, which is
+  # published below on this machine's loopback and nowhere else
+  entrypoint: [standin]
 
 services:
   model:

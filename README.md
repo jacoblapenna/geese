@@ -277,8 +277,33 @@ tests/app/run.sh
 
 A peer's page listens on loopback, and a container's loopback is not
 your machine's, so in each container one port is carried to the page
-(`socat`, in `tests/app/compose.yml`). That is there because the peer is
-in a container, and a peer on a machine of its own needs none of it.
+(`socat`, started by `docker/standin`). That is there because the peer
+is in a container, and a peer on a machine of its own needs none of it.
+
+### A service from a registry
+
+`geese::registry` looks a server up in an MCP registry by name and
+answers with what a service peer would run: the package from npm or
+PyPI at the version the entry names, the settings the entry gives a
+value for, and the names of what must be typed on the service peer's
+own page. The registry's address is yours to give; there is no default.
+The command is built by Geese and never taken from the entry, and a
+name or version that is not plainly one is refused.
+
+A server offered only at a URL, as a container image, or with an
+argument it must be started with is refused, with what it is offered
+as. A service peer speaks MCP to a program it starts, over stdio.
+
+Three images run a peer in a container on your own machine. Build the
+ones you need:
+
+```bash
+docker build --target standin        -t geese-standin .          # no runtime
+docker build --target standin-node   -t geese-standin:node .     # npm packages
+docker build --target standin-python -t geese-standin:python .   # PyPI packages
+```
+
+The app does not use the lookup yet.
 
 ## The name
 

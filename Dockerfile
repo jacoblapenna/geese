@@ -34,15 +34,46 @@ FROM base AS tunnel-test
 COPY --from=build /out/tunnel_pair /usr/local/bin/tunnel_pair
 ENTRYPOINT ["tunnel_pair"]
 
-# For tests/install and tests/app only, and built only when asked for by
-# name: the peer, with the stand-in MCP server for its service peer to
-# run, curl to ask the dashboard from inside the user's peer, and socat
-# to carry a container's port to a peer's page (see tests/app/compose.yml).
-FROM base AS install-test
+# A model peer or a service peer that runs in a container on the user's
+# own machine, with its page carried to a port Docker can publish: see
+# docker/standin. A service peer run from this one has an MCP server
+# that needs no runtime of its own.
+FROM base AS standin
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl socat \
+ && apt-get install -y --no-install-recommends socat \
  && rm -rf /var/lib/apt/lists/*
-COPY --from=build /out/geese /out/standin-mcp /usr/local/bin/
+COPY --from=build /out/geese /usr/local/bin/geese
+COPY docker/standin /usr/local/bin/standin
+ENTRYPOINT ["standin"]
+
+# The same, for an MCP server that is a package from npm: Node, with npm
+# and npx, taken from Node's own image, pinned by digest.
+FROM standin AS standin-node
+COPY --from=node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e \
+    /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e \
+    /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+ && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+
+# The same, for an MCP server that is a package from PyPI: Debian's
+# Python, and uv to fetch and run the package, pinned by digest.
+FROM standin AS standin-python
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=ghcr.io/astral-sh/uv:0.11.13@sha256:841c8e6fe30a8b07b4478d12d0c608cba6de66102d29d65d1cc423af86051563 \
+    /uv /uvx /usr/local/bin/
+
+# For tests/install and tests/app only, and built only when asked for by
+# name: the peer as it runs in a container on the user's machine, with
+# the stand-in MCP server for its service peer to run, and curl to ask
+# the dashboard from inside the user's peer.
+FROM standin AS install-test
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends curl \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/standin-mcp /usr/local/bin/
 ENTRYPOINT ["geese"]
 
 # The peer: the last stage, so a plain `docker build` makes this one.
