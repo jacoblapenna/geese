@@ -580,7 +580,8 @@ async fn a_peer_with_no_model_yet_reads_its_services_and_is_asked_nothing() {
     let (status, why) = asked(Method::POST, &format!("{base}/api/asks"), Some(words)).await;
     assert_eq!(status, 400);
     assert!(why.to_string().contains("no model is added yet"), "{why}");
-    assert_eq!(seen["asks"], json!([]));
+    let after = state(&base, "a state", |state| Some(state.clone())).await;
+    assert_eq!(after["asks"], json!([]));
 }
 
 #[tokio::test]

@@ -547,9 +547,12 @@ impl Peer {
                 starting_within,
                 ..
             } => {
-                say(&format!(
-                    "the model and each service are connected at http://{at}/connect"
-                ));
+                // nobody is named by a peer nothing is added to yet
+                if !config.role.peers().is_empty() {
+                    say(&format!(
+                        "each peer named is connected at http://{at}/connect"
+                    ));
+                }
                 let thinker = match model {
                     Some(model) => Some((model, seat.meet(model, "model", &say).await?)),
                     None => None,
