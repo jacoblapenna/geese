@@ -345,9 +345,26 @@ docker = "docker"                            # optional: what starts a container
 [images]                                     # built from this repository, above
 node = "geese-standin:node"
 python = "geese-standin:python"
+model = "geese-standin:model"                # for a model's peer; needed to add one
 ```
 
-Each service added is one file, `services/<name>.toml`, beside it: the
+### Adding a model in the app
+
+A model is added the way a service is, and for the same reason: it is
+behind an API and has no peer of its own, so the app runs a model peer
+for it in a container. Until one is added, the Asked tab is the form:
+your name for it, where its chat completions API is, the model's name
+there, and how many seconds one answer is waited for. Nothing has a
+default.
+
+The API is called from inside the container. If the model runs on this
+machine, the container reaches it as `host.docker.internal`, not as
+`127.0.0.1`, and the model has to listen where a container can reach
+it. One model is used for now: a second is refused, not picked between.
+A model whose API wants a key cannot be added in the app yet; the key
+would be typed on the model peer's own page, as a service's is.
+
+Each service or model added is one file, `services/<name>.toml`, beside it: the
 config its container reads. Your own config file is never written to.
 To remove a service, stop the app, then:
 
