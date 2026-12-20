@@ -5,7 +5,7 @@ use rune::tok::{self, Theme, radius, type_};
 use rune::{Color, Cx, El, ScrollSpec, TextEdit, col, el, row, text, text_input};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::model::{Ask, Call, Look, Named, Phase, Seat, Service, Walk};
+use crate::model::{Ask, Call, Look, Named, Offer, Phase, Seat, Service, Walk};
 use crate::work::{Shown, Tell};
 
 /// The window's state: what it was last told, and what is being typed.
@@ -23,6 +23,14 @@ pub struct State {
     pub services: bool,
     /// The call last walked back, and the way from the words to it.
     walked: Option<(Named, Walk)>,
+    /// The name of a server in the registry, being typed.
+    pub find: TextEdit,
+    /// The server found, and what adding it would do.
+    offer: Option<Offer>,
+    /// The user's own name for the service being added, being typed.
+    pub called: TextEdit,
+    /// Whether a service is being started.
+    adding: bool,
     tell: UnboundedSender<Tell>,
 }
 
@@ -36,6 +44,10 @@ impl State {
             answered: Vec::new(),
             services: false,
             walked: None,
+            find: TextEdit::new(""),
+            offer: None,
+            called: TextEdit::new(""),
+            adding: false,
             tell,
         }
     }
@@ -48,6 +60,14 @@ impl State {
                     // an answer the peer has shown is no longer on its way
                     self.answered.retain(|named| look.waits(named));
                 }
+                // the peer starts again when a service was added: the
+                // form is done with
+                if self.adding && !matches!(phase, Phase::Running(_)) {
+                    self.adding = false;
+                    self.offer = None;
+                    self.find = TextEdit::new("");
+                    self.called = TextEdit::new("");
+                }
                 self.phase = phase;
             }
             Shown::Refused(tell, why) => {
@@ -58,11 +78,16 @@ impl State {
                     }
                     Tell::Ask(_) => {}
                     Tell::Decide { call, .. } => self.answered.retain(|named| named != &call),
-                    Tell::Rule { .. } | Tell::Walk(_) => {}
+                    Tell::Add(_) => self.adding = false,
+                    Tell::Rule { .. } | Tell::Walk(_) | Tell::Find(_) => {}
                 }
                 self.refused = Some(why);
             }
             Shown::Walked(call, walk) => self.walked = Some((call, walk)),
+            Shown::Found(offer) => {
+                self.called = TextEdit::new(&offer.called);
+                self.offer = Some(offer);
+            }
         }
     }
 
@@ -94,6 +119,23 @@ impl State {
 }
 
 impl State {
+    /// Ask the registry for the server whose name was typed.
+    fn find(&mut self) {
+        let name = self.find.text.trim().to_owned();
+        if !name.is_empty() {
+            self.tell(Tell::Find(name));
+        }
+    }
+
+    /// Add the server found, under the name typed for it. Once is
+    /// enough: a container is being started.
+    fn add(&mut self) {
+        let called = self.called.text.trim().to_owned();
+        if !self.adding && !called.is_empty() && self.tell(Tell::Add(called)) {
+            self.adding = true;
+        }
+    }
+
     /// Ask where `call` came from, or put away the answer if it is the
     /// one shown.
     fn walk(&mut self, call: Named) {
@@ -121,7 +163,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             .gap(8.0)
             .child(note("Your peer is not running.", t.text))
             .child(note(why, t.text_secondary)),
-        Phase::Connecting { door, seats } => connecting(door, seats, &t, dark),
+        Phase::Connecting { door, seats } => connecting(state, door, seats, &t, dark),
         Phase::Running(look) => running(state, look, &t, dark),
     };
     let mut page = col()
@@ -174,7 +216,7 @@ fn card(key: String, t: &Theme) -> El {
 /// The model and each service, and a way to connect the ones that are
 /// not: a link to this peer's own door, which sends the browser on to
 /// that peer's own page.
-fn connecting(door: &str, seats: &[Seat], t: &Theme, dark: bool) -> El {
+fn connecting(state: &State, door: &str, seats: &[Seat], t: &Theme, dark: bool) -> El {
     let mut list = col().key("seats").w_full().gap(8.0);
     for seat in seats {
         let name = &seat.name;
@@ -206,6 +248,74 @@ fn connecting(door: &str, seats: &[Seat], t: &Theme, dark: bool) -> El {
         .gap(12.0)
         .child(note(why, t.text_secondary))
         .child(list)
+        .child(adding(state, t, dark))
+}
+
+/// One line to type in, as wide as it is given.
+fn typed(key: &str, label: &str, edit: &TextEdit, t: &Theme) -> El {
+    text_input(edit, type_::BODY)
+        .key(key.to_owned())
+        .label(label.to_owned())
+        .placeholder(label.to_owned(), t.text_secondary)
+        .color(t.text)
+        .grow(1.0)
+        .h(40.0)
+        .padding(10.0)
+        .radius(radius::SM)
+        .fill(t.bg)
+}
+
+/// Adding a service: look a server up in the registry, see what would
+/// be run, and start it.
+fn adding(state: &State, t: &Theme, dark: bool) -> El {
+    let why = "A service is an MCP server today, and not yet a peer, so somebody has to run \
+               its program. Your Geese looks it up in your registry and runs it in a \
+               container of its own, with nothing of yours in it.";
+    let find = typed(
+        "find-name",
+        "A server's name in the registry",
+        &state.find,
+        t,
+    )
+    .on_edit(|s: &mut State| &mut s.find)
+    .on_submit(|s: &mut State, _| s.find());
+    let look = button("find".to_owned(), "Look up", t.control_off, t)
+        .h(40.0)
+        .on_press(State::find);
+    let mut shown = card("add".to_owned(), t)
+        .child(text("Add a service").font(type_::BODY).color(t.text))
+        .child(small(why, t).w_full())
+        .child(row().w_full().gap(8.0).child(find).child(look));
+    let Some(offer) = &state.offer else {
+        return shown;
+    };
+    let mono = |words: &str| {
+        let words = text(words.to_owned()).font(type_::MONO_CAPTION);
+        words.color(t.text_secondary).w_full().wrap()
+    };
+    shown = shown
+        .child(note(&offer.name, t.text).key("offer"))
+        .child(small(offer.description.clone(), t).w_full())
+        .child(small("It would run, in a container from the image below:", t).w_full())
+        .child(mono(&offer.command))
+        .child(mono(&offer.image));
+    if !offer.typed.is_empty() {
+        let typed = format!(
+            "You will type these on its own page, and nowhere else: {}",
+            offer.typed.join(", ")
+        );
+        shown = shown.child(small(typed, t).w_full());
+    }
+    if state.adding {
+        return shown.child(small("Starting it.", t).key("adding"));
+    }
+    let called = typed("add-name", "Your name for it", &state.called, t)
+        .on_edit(|s: &mut State| &mut s.called)
+        .on_submit(|s: &mut State, _| s.add());
+    let start = button("add-start".to_owned(), "Start it", tok::accent(0, dark), t)
+        .h(40.0)
+        .on_press(State::add);
+    shown.child(row().w_full().gap(8.0).child(called).child(start))
 }
 
 fn running(state: &State, look: &Look, t: &Theme, dark: bool) -> El {
@@ -265,6 +375,7 @@ fn running(state: &State, look: &Look, t: &Theme, dark: bool) -> El {
         for service in &look.services {
             list = list.child(ruled(service, t, dark));
         }
+        list = list.child(adding(state, t, dark));
     } else {
         if look.asks.is_empty() {
             list = list.child(note("Nothing asked yet.", t.text_secondary));

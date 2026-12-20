@@ -255,8 +255,11 @@ they are connected it shows:
   Block. Pressing one signs new rules for that service, and the service
   reads them: a blocked tool is refused by the service itself.
 
-Not in the app yet: adding a service. The dashboard is still served at
-the app's `[dashboard]` address as before.
+- **Add a service**, on the Services tab and on the Connect screen:
+  see below.
+
+The dashboard is still served at the app's `[dashboard]` address as
+before.
 
 The app's peer needs no port anyone can reach. Leave `endpoint` out of
 its `[tunnel]` and it hands over a hello with no address: it sends first
@@ -303,7 +306,49 @@ docker build --target standin-node   -t geese-standin:node .     # npm packages
 docker build --target standin-python -t geese-standin:python .   # PyPI packages
 ```
 
-The app does not use the lookup yet.
+### Adding a service in the app
+
+Type a server's name as your registry has it and press Look up. The app
+shows what it found: the version, the one command that would be run,
+the image its container would be made from, and the names of anything
+you will have to type on its own page. Give it a name of your own and
+press Start it.
+
+The app then starts one container for it, on a Docker network of its
+own, with its page and its tunnel port published on your loopback and
+nowhere else, and with every capability dropped but the one a peer
+needs to set up its tunnel. When its page answers, your peer names it
+and it appears with a Connect button like any other. If it cannot be
+started, or its page never answers, what was started is taken away
+again.
+
+What the app needs to be told is in `app.toml`, beside your peer's
+config file:
+
+```toml
+registry = "https://registry.example.com"   # where servers are looked up
+docker = "docker"                            # optional: what starts a container
+
+[images]                                     # built from this repository, above
+node = "geese-standin:node"
+python = "geese-standin:python"
+```
+
+Each service added is one file, `services/<name>.toml`, beside it: the
+config its container reads. Your own config file is never written to.
+To remove a service, stop the app, then:
+
+```bash
+docker rm --force --volumes geese-<name>
+docker network rm geese-<name>
+docker volume rm geese-<name>
+rm services/<name>.toml
+```
+
+Starting a container means running `docker` as you. On Linux, whoever
+may do that may do anything on the machine, which is Docker's rule and
+not Geese's; the app has no more of the machine than you gave your own
+account. Removing a service from the app is not built yet.
 
 ## The name
 

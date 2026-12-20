@@ -2,15 +2,17 @@
 # The app's peer, run on this machine with no privilege, against a
 # model peer and a service peer in containers on the kernel's WireGuard.
 # It does what a user does in the app: connect each peer on its own
-# page, ask, approve the call, and read the answer.
+# page, say what a service may do, ask, approve the call, read the
+# answer, walk it back, block the tool, and add a service: a real MCP
+# server from PyPI, which the app starts in a container of its own.
 #
 #   tests/app/run.sh
 #
 # Needs Docker with Compose, a Rust toolchain, and a kernel with
 # WireGuard (Linux 5.6 or later; `sudo modprobe wireguard` if it is not
 # loaded). The containers and their networks are removed at the end.
-# What stays on the machine is in Docker: the image built here
-# (geese-install-test) and the base images it pulled.
+# What stays on the machine is in Docker: the images built here
+# (geese-install-test, geese-standin:python) and the base images pulled.
 set -eu
 cd "$(dirname "$0")"
 
@@ -22,11 +24,21 @@ finish() {
         compose logs 2>/dev/null || true
     fi
     compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+    gone
     exit "$status"
+}
+# the service the app adds in the test: its container, network and state
+gone() {
+    docker rm --force --volumes geese-apptest-time >/dev/null 2>&1 || true
+    docker network rm geese-apptest-time >/dev/null 2>&1 || true
+    docker volume rm geese-apptest-time >/dev/null 2>&1 || true
 }
 trap finish EXIT
 
 compose down --volumes --remove-orphans >/dev/null 2>&1 || true
+gone
+# the image the app starts an added service from
+docker build --quiet --target standin-python --tag geese-standin:python ../..
 compose up --build --detach
 
 # a page that takes a connection and says nothing is waited on for as

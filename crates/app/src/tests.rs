@@ -18,6 +18,7 @@ use geese::userspace::Userspace;
 use rune::{Env, Ime, Runtime};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 
+use crate::add;
 use crate::model::{self, Look, Named, Phase, Seat};
 use crate::view::{State, view};
 use crate::work::{self, Show, Shown, Tell};
@@ -270,10 +271,342 @@ fn stopped_with(written: Option<&str>) -> String {
     let show: Show = Arc::new(move |said| drop(shown.send(said)));
     let (_tell, told) = mpsc::unbounded_channel();
     work::start(Ok(config), show, told);
-    match showing.recv_timeout(Duration::from_secs(30)).unwrap() {
-        Shown::Phase(Phase::Stopped(why)) => why,
-        other => panic!("{other:?}"),
+    loop {
+        match showing.recv_timeout(Duration::from_secs(30)).unwrap() {
+            Shown::Phase(Phase::Starting) => {}
+            Shown::Phase(Phase::Stopped(why)) => return why,
+            other => panic!("{other:?}"),
+        }
     }
+}
+
+/// A registry that knows one server, `com.example/clock`, as a package
+/// from PyPI. Answers with its address.
+async fn registry(package: &str, version: &str, typed: &[&str]) -> String {
+    let typed: Vec<_> = typed
+        .iter()
+        .map(|name| serde_json::json!({ "name": name, "isSecret": true }))
+        .collect();
+    let server = serde_json::json!({ "server": {
+        "name": "com.example/Clock",
+        "description": "Tells the time.",
+        "packages": [{
+            "registryType": "pypi",
+            "identifier": package,
+            "version": version,
+            "transport": { "type": "stdio" },
+            "environmentVariables": typed,
+        }],
+    } });
+    let answer = move || async move { server.to_string() };
+    let route = "/v0/servers/com.example%2Fclock/versions/latest";
+    let routes = axum::Router::new().route(route, axum::routing::get(answer));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, routes).await });
+    at
+}
+
+/// The config of a user's peer that names a model and no service, with
+/// its state under `folder`.
+fn alone(folder: &std::path::Path) -> String {
+    let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    // a door at a port of its own, as an operator writes it: the peer
+    // started again has to be able to open it again
+    let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let door = door.local_addr().unwrap().port();
+    format!(
+        "name = \"me\"\nrole = \"user\"\nstate = {:?}\n\n[tunnel]\ninterface = \"wg0\"\n\
+         port = {}\nserve_port = 2583\n\n[peers]\nmodel = \"model\"\n\n[pages]\n\
+         model = \"http://127.0.0.1:8101/\"\n\n[dashboard]\nlisten = \"127.0.0.1:{door}\"\n\
+         archive = {:?}\n",
+        folder.join("state"),
+        free.local_addr().unwrap().port(),
+        folder.join("archive"),
+    )
+}
+
+const SETTINGS: &str = "docker = \"podman\"\n\n[images]\nnode = \"example/standin:node\"\n\
+                        python = \"example/standin:python\"\n";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_is_found_shown_and_started_and_the_peer_comes_back_naming_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let config = folder.path().join("me.toml");
+    let mine = alone(folder.path());
+    std::fs::write(&config, &mine).unwrap();
+    // every program the app runs, in place of running it
+    let ran = Arc::new(std::sync::Mutex::new(Vec::<Vec<String>>::new()));
+    let run: add::Run = {
+        let ran = ran.clone();
+        Arc::new(move |argv| {
+            ran.lock().unwrap().push(argv.to_vec());
+            Ok(())
+        })
+    };
+    let (shown, mut showing) = mpsc::unbounded_channel();
+    let show: Show = Arc::new(move |said| drop(shown.send(said)));
+    let (tell, told) = mpsc::unbounded_channel();
+    work::start_with(Ok(config.clone()), show, told, run, Duration::ZERO);
+    let seats = |said: Shown| match said {
+        Shown::Phase(Phase::Connecting { seats, .. }) => seats,
+        other => panic!("{other:?}"),
+    };
+    let connecting = |said: &Shown| matches!(said, Shown::Phase(Phase::Connecting { .. }));
+    assert_eq!(
+        seats(until(&mut showing, "the door", &connecting).await).len(),
+        1
+    );
+
+    // with nothing said of where to look, that is what is said
+    let find = || Tell::Find("com.example/clock".to_owned());
+    let refused = |said: &Shown| matches!(said, Shown::Refused(..));
+    tell.send(find()).unwrap();
+    let Shown::Refused(_, why) = until(&mut showing, "a refusal", &refused).await else {
+        unreachable!()
+    };
+    assert!(
+        why.contains("app.toml") && why.contains("registry ="),
+        "{why}"
+    );
+    tell.send(Tell::Add("clock".to_owned())).unwrap();
+    let Shown::Refused(_, why) = until(&mut showing, "a refusal", &refused).await else {
+        unreachable!()
+    };
+    assert_eq!(why, "look a server up first");
+    // and a peer that is not running yet is not asked anything
+    tell.send(Tell::Ask("hello".to_owned())).unwrap();
+    until(&mut showing, "a refusal", &refused).await;
+
+    let at = registry("clock-mcp", "1.4.0", &["CLOCK_TOKEN"]).await;
+    let settings = format!("registry = {at:?}\n{SETTINGS}");
+    std::fs::write(folder.path().join("app.toml"), settings).unwrap();
+    tell.send(find()).unwrap();
+    let found = |said: &Shown| matches!(said, Shown::Found(_));
+    let Shown::Found(offer) = until(&mut showing, "the server", &found).await else {
+        unreachable!()
+    };
+    assert_eq!(offer.name, "com.example/Clock 1.4.0");
+    assert_eq!(offer.command, "uvx clock-mcp==1.4.0");
+    assert_eq!(offer.image, "example/standin:python");
+    assert_eq!(
+        (offer.typed, offer.called.as_str()),
+        (vec!["CLOCK_TOKEN".to_owned()], "clock")
+    );
+
+    // a name that is no peer's is refused, and nothing is started
+    tell.send(Tell::Add("My Clock".to_owned())).unwrap();
+    until(&mut showing, "a refusal", &refused).await;
+    assert!(ran.lock().unwrap().is_empty());
+
+    tell.send(Tell::Add(offer.called)).unwrap();
+    let named = |said: &Shown| matches!(said, Shown::Phase(Phase::Connecting { seats, .. }) if seats.len() == 2);
+    let seats = seats(until(&mut showing, "the peer to come back", &named).await);
+    assert_eq!(
+        (seats[1].name.as_str(), seats[1].role, seats[1].connected),
+        ("clock", "service", false)
+    );
+
+    // its network, then its container: on loopback, with one privilege
+    let ran = ran.lock().unwrap().clone();
+    assert_eq!(ran[0], ["podman", "network", "create", "geese-clock"]);
+    let started = ran[1].join(" ");
+    assert!(started.starts_with("podman run --detach --name geese-clock --network geese-clock"));
+    assert!(
+        started.contains("--cap-drop ALL --cap-add NET_ADMIN"),
+        "{started}"
+    );
+    assert!(started.ends_with(" example/standin:python"), "{started}");
+    let published: Vec<_> = ran[1]
+        .iter()
+        .filter(|part| part.contains(":8080") || part.ends_with("/udp"))
+        .collect();
+    assert!(published.iter().all(|part| part.starts_with("127.0.0.1:")) && published.len() == 2);
+    // what its container reads is a whole service peer's config, with the
+    // credential's name and never a value
+    let written = std::fs::read_to_string(folder.path().join("services/clock.toml")).unwrap();
+    let Config {
+        role: geese::config::Role::Service { login, server, .. },
+        ..
+    } = Config::parse(&written).unwrap()
+    else {
+        panic!("{written}")
+    };
+    assert_eq!(server.command, ["uvx", "clock-mcp==1.4.0"]);
+    assert_eq!(login.unwrap().secrets, ["CLOCK_TOKEN"]);
+    // and the user's own file is as it was written
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), mine);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_service_whose_page_never_answers_is_taken_away_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let config = folder.path().join("me.toml");
+    std::fs::write(&config, alone(folder.path())).unwrap();
+    let at = registry("clock-mcp", "1.4.0", &[]).await;
+    let settings = format!("registry = {at:?}\n{SETTINGS}");
+    std::fs::write(folder.path().join("app.toml"), settings).unwrap();
+    let ran = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let run: add::Run = {
+        let ran = ran.clone();
+        Arc::new(move |argv| {
+            ran.lock().unwrap().push(argv[1..3].join(" "));
+            Ok(())
+        })
+    };
+    let (shown, mut showing) = mpsc::unbounded_channel();
+    let show: Show = Arc::new(move |said| drop(shown.send(said)));
+    let (tell, told) = mpsc::unbounded_channel();
+    work::start_with(Ok(config), show, told, run, Duration::from_millis(300));
+    tell.send(Tell::Find("com.example/clock".to_owned()))
+        .unwrap();
+    until(&mut showing, "the server", &|said| {
+        matches!(said, Shown::Found(_))
+    })
+    .await;
+    tell.send(Tell::Add("clock".to_owned())).unwrap();
+    let refused = |said: &Shown| matches!(said, Shown::Refused(..));
+    let Shown::Refused(_, why) = until(&mut showing, "a refusal", &refused).await else {
+        unreachable!()
+    };
+    assert!(why.contains("its page did not answer"), "{why}");
+    // started, then taken away: container, network and file
+    let ran = ran.lock().unwrap().clone();
+    assert_eq!(
+        ran,
+        ["network create", "run --detach", "rm --force", "network rm"]
+    );
+    assert!(!folder.path().join("services/clock.toml").exists());
+}
+
+#[test]
+fn a_service_that_cannot_be_started_leaves_nothing_behind() {
+    let folder = tempfile::tempdir().unwrap();
+    let config = folder.path().join("me.toml");
+    std::fs::write(&config, alone(folder.path())).unwrap();
+    assert!(
+        add::Settings::read(&config)
+            .unwrap_err()
+            .contains("cannot be read")
+    );
+    std::fs::write(folder.path().join("app.toml"), SETTINGS).unwrap();
+    assert!(
+        add::Settings::read(&config)
+            .unwrap_err()
+            .contains("missing field `registry`")
+    );
+    let settings = format!("registry = \"https://registry.example.com\"\n{SETTINGS}");
+    std::fs::write(
+        folder.path().join("app.toml"),
+        settings.replace("docker = \"podman\"\n", ""),
+    )
+    .unwrap();
+    let settings = add::Settings::read(&config).unwrap();
+    assert_eq!(settings.docker, "docker");
+
+    let found = geese::registry::Found {
+        name: "com.example/clock".to_owned(),
+        version: "1.4.0".to_owned(),
+        description: String::new(),
+        runtime: geese::registry::Runtime::Node,
+        command: vec!["npx".to_owned(), "-y".to_owned(), "clock@1.4.0".to_owned()],
+        environment: [("ZONE".to_owned(), "a \"quoted\" value".to_owned())].into(),
+        typed: Vec::new(),
+    };
+    let planned = add::planned(&config, &settings, &found, "clock", (18200, 18201)).unwrap();
+    assert!(planned.start[1].last().unwrap() == "example/standin:node");
+    // the container fails to start: its network and its file are gone
+    let ran = std::sync::Mutex::new(Vec::new());
+    let failing: add::Run = Arc::new(move |argv| {
+        ran.lock().unwrap().push(argv[1].clone());
+        let ran = ran.lock().unwrap().join(" ");
+        if argv[1] == "run" {
+            Err(format!("no such image, after: {ran}"))
+        } else {
+            Ok(())
+        }
+    });
+    let said = add::add(&config, &planned, &failing).unwrap_err();
+    assert!(said.contains("no such image, after: network run"), "{said}");
+    assert!(!planned.file.exists());
+    assert!(!add::merged(&config).unwrap().contains("clock"));
+
+    // started, it is named in this peer's config with its page
+    let run: add::Run = Arc::new(|_| Ok(()));
+    add::add(&config, &planned, &run).unwrap();
+    let merged = add::merged(&config).unwrap();
+    let read = Config::parse(&merged).unwrap();
+    let geese::config::Role::User {
+        services, pages, ..
+    } = &read.role
+    else {
+        panic!("{merged}")
+    };
+    assert_eq!(services, &["clock"]);
+    assert_eq!(pages["clock"], "http://127.0.0.1:18200/");
+    // one that is there is never written over, and nothing is run for it
+    let said = add::add(&config, &planned, &failing).unwrap_err();
+    assert!(said.contains("clock.toml"), "{said}");
+    assert!(planned.file.exists());
+    // nor is one the user's own file names already
+    let model = add::planned(&config, &settings, &found, "model", (18202, 18203)).unwrap();
+    let said = add::add(&config, &model, &run).unwrap_err();
+    assert!(said.contains("twice"), "{said}");
+    assert!(!model.file.exists());
+    assert!(add::program(&["false".to_owned()]).is_err() && add::program(&[]).is_err());
+    assert!(add::program(&["true".to_owned()]).is_ok());
+}
+
+#[test]
+fn a_server_is_looked_up_and_started_from_the_window_once() {
+    let (mut window, mut told) = window(model::sample());
+    press(&mut window, "tab-services");
+    press(&mut window, "find");
+    assert!(told.try_recv().is_err());
+    press(&mut window, "find-name");
+    window.ime(Ime::Commit(" com.example/clock ".into()));
+    window.frame(1.0 / 60.0);
+    press(&mut window, "find");
+    assert_eq!(
+        told.try_recv().unwrap(),
+        Tell::Find("com.example/clock".to_owned())
+    );
+    assert!(window.find("add-start").is_none());
+
+    window.state.show(Shown::Found(model::sample_offer()));
+    window.invalidate();
+    window.frame(1.0 / 60.0);
+    assert!(window.find("offer").is_some());
+    assert_eq!(window.state.called.text, "clock");
+    press(&mut window, "add-start");
+    assert_eq!(told.try_recv().unwrap(), Tell::Add("clock".to_owned()));
+    // one press starts one container
+    assert!(window.find("adding").is_some());
+    assert!(window.find("add-start").is_none());
+    // it could not be started: the form is there to try again
+    let refused = Shown::Refused(Tell::Add("clock".to_owned()), "no such image".to_owned());
+    window.state.show(refused);
+    window.invalidate();
+    window.frame(1.0 / 60.0);
+    press(&mut window, "add-start");
+    assert_eq!(told.try_recv().unwrap(), Tell::Add("clock".to_owned()));
+    // started, the peer comes back and the form is done with
+    let seat = Seat {
+        name: "clock".to_owned(),
+        role: "service",
+        connected: false,
+    };
+    let door = "127.0.0.1:8100".to_owned();
+    window.state.show(Shown::Phase(Phase::Connecting {
+        door,
+        seats: vec![seat],
+    }));
+    window.invalidate();
+    window.frame(1.0 / 60.0);
+    assert!(window.find("connect-clock").is_some());
+    assert!(window.find("add").is_some());
+    assert!(window.find("offer").is_none());
+    assert!(window.state.find.text.is_empty());
 }
 
 #[test]
@@ -336,20 +669,25 @@ async fn until(
     what: &str,
     met: &dyn Fn(&Shown) -> bool,
 ) -> Shown {
+    // what was shown last says where a wait that ran out had got to
+    let mut last = None;
     let waited = async {
         loop {
             let said = showing.recv().await.unwrap();
             if met(&said) {
                 return said;
             }
-            if let Shown::Phase(Phase::Stopped(why)) = said {
-                panic!("{what}: the peer stopped: {why}");
+            match &said {
+                Shown::Phase(Phase::Stopped(why)) => panic!("{what}: the peer stopped: {why}"),
+                // a refusal nobody was waiting for is the reason
+                Shown::Refused(tell, why) => panic!("{what}: {tell:?} was refused: {why}"),
+                _ => last = Some(said),
             }
         }
     };
     match tokio::time::timeout(Duration::from_secs(120), waited).await {
         Ok(said) => said,
-        Err(_) => panic!("waited too long for {what}"),
+        Err(_) => panic!("waited too long for {what}; shown last: {last:#?}"),
     }
 }
 
@@ -475,6 +813,98 @@ async fn the_app_runs_against_peers_in_containers() {
         look.asks.len() == asked + 1 && refusal.is_some_and(|refusal| refusal.reason == "blocked")
     };
     look(&mut showing, "the call to be refused", &refused).await;
+
+    // a service is added: a real server from PyPI, looked up in a
+    // registry stood up here, started by the app in a container
+    let at = registry("mcp-server-time", "2026.12.18", &[]).await;
+    let settings = format!(
+        "registry = {at:?}\n\n[images]\nnode = \"geese-standin:node\"\n\
+         python = \"geese-standin:python\"\n"
+    );
+    std::fs::write(folder.path().join("app.toml"), settings).unwrap();
+    tell.send(Tell::Find("com.example/clock".to_owned()))
+        .unwrap();
+    let found = |said: &Shown| matches!(said, Shown::Found(_));
+    until(&mut showing, "the server", &found).await;
+    tell.send(Tell::Add("apptest-time".to_owned())).unwrap();
+    // the peer comes back with the two it was connected to, and the new one
+    let back = |said: &Shown| {
+        let Shown::Phase(Phase::Connecting { seats, .. }) = said else {
+            return false;
+        };
+        let connected: Vec<bool> = seats.iter().map(|seat| seat.connected).collect();
+        connected == [true, true, false]
+    };
+    until(&mut showing, "the peer to come back", &back).await;
+    connect(&door, "apptest-time").await;
+    let time = |look: &Look| {
+        look.services
+            .iter()
+            .find(|seen| seen.name == "apptest-time")
+            .cloned()
+    };
+    let offered = |look: &Look| time(look).is_some_and(|seen| !seen.tools.is_empty());
+    let seen = look(&mut showing, "the added service's tools", &offered).await;
+    assert!(
+        time(&seen)
+            .unwrap()
+            .tools
+            .iter()
+            .any(|tool| tool.name == "get_current_time")
+    );
+
+    // allowed, its tool runs with no question, and the answer is the time
+    let allow = Tell::Rule {
+        service: "apptest-time".to_owned(),
+        tool: "get_current_time".to_owned(),
+        mode: "allow".to_owned(),
+    };
+    tell.send(allow).unwrap();
+    let allowed = |look: &Look| {
+        let tools = time(look).map(|seen| seen.tools).unwrap_or_default();
+        tools
+            .iter()
+            .any(|tool| tool.name == "get_current_time" && tool.mode == "allow")
+    };
+    look(&mut showing, "the rule", &allowed).await;
+    let words = r#"Please get_current_time {"timezone": "UTC"} for me."#;
+    let mut asked = 0;
+    let answer = loop {
+        tell.send(Tell::Ask(words.to_owned())).unwrap();
+        asked += 1;
+        assert!(asked < 30, "the added service never answered");
+        // an ask made before the service has read the rule is refused
+        let before = seen_asks(&mut showing, words, asked).await;
+        if let Some(answer) = before {
+            break answer;
+        }
+    };
+    assert!(answer.contains("UTC"), "{answer}");
+}
+
+/// Wait until the newest of `asked` asks for `words` is answered or has
+/// a call refused, and give the answer if there is one.
+async fn seen_asks(
+    showing: &mut UnboundedReceiver<Shown>,
+    words: &str,
+    asked: usize,
+) -> Option<String> {
+    let mine = |look: &Look| {
+        let asks: Vec<_> = look
+            .asks
+            .iter()
+            .filter(|ask| ask.words == words)
+            .cloned()
+            .collect();
+        asks.first().filter(|_| asks.len() == asked).cloned()
+    };
+    let settled = |look: &Look| {
+        mine(look).is_some_and(|ask| {
+            ask.answer.is_some() || ask.calls.iter().any(|call| call.refusal.is_some())
+        })
+    };
+    let seen = look(showing, "the added service to answer", &settled).await;
+    mine(&seen).and_then(|ask| ask.answer)
 }
 
 #[tokio::test(flavor = "multi_thread")]
