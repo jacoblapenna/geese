@@ -29,7 +29,7 @@ pub struct State {
     offer: Option<Offer>,
     /// The user's own name for the service being added, being typed.
     pub called: TextEdit,
-    /// Whether a service or a model is being started.
+    /// Whether a service is being started.
     adding: bool,
     /// A model to add, being typed.
     pub thinking: Thinking,
@@ -47,6 +47,8 @@ pub struct Thinking {
     pub name: TextEdit,
     /// How many seconds one answer is waited for.
     pub patience: TextEdit,
+    /// Whether its peer is being started.
+    starting: bool,
 }
 
 impl State {
@@ -83,6 +85,8 @@ impl State {
                     self.offer = None;
                     self.find = TextEdit::new("");
                     self.called = TextEdit::new("");
+                }
+                if self.thinking.starting && !matches!(phase, Phase::Running(_)) {
                     self.thinking = Thinking::default();
                 }
                 self.phase = phase;
@@ -95,7 +99,8 @@ impl State {
                     }
                     Tell::Ask(_) => {}
                     Tell::Decide { call, .. } => self.answered.retain(|named| named != &call),
-                    Tell::Add(_) | Tell::Think { .. } => self.adding = false,
+                    Tell::Add(_) => self.adding = false,
+                    Tell::Think { .. } => self.thinking.starting = false,
                     Tell::Rule { .. } | Tell::Walk(_) | Tell::Find(_) => {}
                 }
                 self.refused = Some(why);
@@ -165,8 +170,9 @@ impl State {
             model: typed(&self.thinking.name),
             patience: typed(&self.thinking.patience),
         };
-        if !self.adding && self.tell(think) {
-            self.adding = true;
+        let named = !self.thinking.called.text.trim().is_empty();
+        if named && !self.thinking.starting && self.tell(think) {
+            self.thinking.starting = true;
         }
     }
 
@@ -368,7 +374,7 @@ fn thinking(state: &State, t: &Theme, dark: bool) -> El {
             .key("no-model"),
         )
         .child(small(why, t).w_full());
-    if state.adding {
+    if state.thinking.starting {
         return shown.child(small("Starting it.", t).key("model-adding"));
     }
     let line = |el: El| {

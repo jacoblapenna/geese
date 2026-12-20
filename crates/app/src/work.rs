@@ -15,6 +15,7 @@ use geese::connect::Connections;
 use geese::custody::Trace;
 use geese::dashboard::Dashboard;
 use geese::host::Host;
+use geese::inference::OpenAi;
 use geese::peer::{Peer, Say, Tempo};
 use geese::records::Ref;
 use geese::registry::{self, Found};
@@ -178,9 +179,10 @@ impl Adder {
                     let why = "how long one answer is waited for is a number of seconds";
                     return Some(Err(why.to_owned()));
                 };
-                if endpoint.is_empty() || model.is_empty() {
-                    let why = "say where the model's API is, and the model's name there";
-                    return Some(Err(why.to_owned()));
+                // by the check the model peer itself makes when it starts
+                let patience = Duration::from_secs(thinks.patience);
+                if let Err(unusable) = OpenAi::new(endpoint, model, patience) {
+                    return Some(Err(unusable.to_string()));
                 }
                 let started = self.start(called, What::Model(&thinks)).await;
                 Some(started.map(|()| Told::Again))

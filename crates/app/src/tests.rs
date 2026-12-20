@@ -577,7 +577,7 @@ async fn a_model_is_typed_and_started_and_the_peer_comes_back_naming_it() {
         model: String::new(),
         patience: "300".to_owned(),
     };
-    assert!(why(unnamed).await.contains("where the model's API is"));
+    assert!(why(unnamed).await.contains("not an http or https address"));
     assert!(ran.lock().unwrap().ran.is_empty());
 
     tell.send(think("thinker", "300")).unwrap();
@@ -610,7 +610,20 @@ async fn a_model_is_typed_and_started_and_the_peer_comes_back_naming_it() {
     else {
         panic!("{written}")
     };
-    assert!(format!("{model:?}").contains("small"), "{model:?}");
+    let geese::config::ModelConfig::OpenAi {
+        endpoint,
+        name,
+        patience,
+        ..
+    } = model
+    else {
+        panic!("{model:?}")
+    };
+    assert_eq!(endpoint, "http://host.docker.internal:8000/v1");
+    assert_eq!(
+        (name.as_str(), patience),
+        ("small", Duration::from_secs(300))
+    );
     // one model is used for now: a second is said, not picked between
     std::fs::write(folder.path().join("services/other.toml"), written).unwrap();
     let said = add::merged(&config).unwrap_err();
@@ -634,28 +647,24 @@ fn a_model_is_added_from_the_window_once() {
         window.frame(1.0 / 60.0);
     }
     press(&mut window, "model-add");
-    let Tell::Think {
-        called, patience, ..
-    } = told.try_recv().unwrap()
-    else {
-        panic!()
+    let think = |called: &str| Tell::Think {
+        called: called.to_owned(),
+        endpoint: "http://host.docker.internal:8000/v1".to_owned(),
+        model: "small".to_owned(),
+        patience: "300".to_owned(),
     };
-    assert_eq!((called.as_str(), patience.as_str()), ("thinker", "300"));
+    assert_eq!(told.try_recv().unwrap(), think("thinker"));
     // one press starts one container, and a refusal gives the form back
     assert!(window.find("model-adding").is_some() && window.find("model-add").is_none());
-    let refused = Tell::Think {
-        called,
-        endpoint: String::new(),
-        model: String::new(),
-        patience,
-    };
-    window
-        .state
-        .show(Shown::Refused(refused, "no such image".to_owned()));
+    let refused = Shown::Refused(think("thinker"), "no such image".to_owned());
+    window.state.show(refused);
     window.invalidate();
     window.frame(1.0 / 60.0);
     assert_eq!(window.state.thinking.name.text, "small");
-    assert!(window.find("model-add").is_some());
+    // a model with no name is not started, and the form stays
+    window.state.thinking.called = rune::TextEdit::new(" ");
+    press(&mut window, "model-add");
+    assert!(told.try_recv().is_err() && window.find("model-add").is_some());
 }
 
 #[tokio::test(flavor = "multi_thread")]
