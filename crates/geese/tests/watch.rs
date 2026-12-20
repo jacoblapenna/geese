@@ -641,8 +641,7 @@ impl FrameSource for Blind {
     }
 }
 
-/// A pace that checks often, and waits for an answer far longer than a
-/// busy machine takes to give one.
+/// A pace that looks at the link often.
 fn watchful() -> Pace {
     Pace {
         check: Duration::from_millis(200),
@@ -651,11 +650,12 @@ fn watchful() -> Pace {
 }
 
 #[tokio::test]
-async fn a_quiet_repo_is_asked_again_and_nothing_is_wrong() {
+async fn a_quiet_repo_is_not_fetched_again() {
     let folder = tempfile::tempdir().unwrap();
     let (host, desk, reader) = producer(folder.path()).await;
     note(&desk, "a", "all there is").await;
     let (wire, faults) = Wire::new(&host, &reader.wg_public_key, desk.did());
+    faults.health.connected();
     let watch = Watch::start(desk.did(), wire, None, watchful()).unwrap();
     holds(&watch, &["a=all there is"]).await;
     let before = faults.fetches.load(Ordering::SeqCst);
@@ -664,8 +664,8 @@ async fn a_quiet_repo_is_asked_again_and_nothing_is_wrong() {
     changes.mark_unchanged();
     tokio::time::sleep(Duration::from_millis(1100)).await;
 
-    // it looked again, more than once, and had nothing to say about it
-    assert!(faults.fetches.load(Ordering::SeqCst) >= before + 2);
+    // it looked at the link, more than once, and asked for nothing
+    assert_eq!(faults.fetches.load(Ordering::SeqCst), before);
     assert!(!changes.has_changed().unwrap());
     assert_eq!(watch.following().trouble, None);
     note(&desk, "b", "and then more").await;
@@ -673,21 +673,31 @@ async fn a_quiet_repo_is_asked_again_and_nothing_is_wrong() {
 }
 
 #[tokio::test]
-async fn a_link_that_goes_silent_is_found_out_without_a_record_coming() {
+async fn a_link_its_source_says_is_lost_is_trouble_until_it_is_back() {
     let folder = tempfile::tempdir().unwrap();
     let (host, desk, reader) = producer(folder.path()).await;
     note(&desk, "a", "seen").await;
     let (wire, faults) = Wire::new(&host, &reader.wg_public_key, desk.did());
     let watch = Watch::start(desk.did(), wire, None, watchful()).unwrap();
     holds(&watch, &["a=seen"]).await;
+    let before = faults.fetches.load(Ordering::SeqCst);
 
-    // the stream stays open and carries nothing; the reader is evicted
-    faults.silent.store(true, Ordering::SeqCst);
-    host.evict("notes", &reader.did).await.unwrap();
-
-    let following = troubled(&watch, "404").await;
+    // a link the source only doubts is not trouble yet
+    faults.health.failed("no frame in 300s");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(watch.following().trouble, None);
+    // no record comes to give it away: the source tried, and failed
+    faults.health.failed("no route to the peer");
+    let following = troubled(&watch, "the stream from the peer is down: no route").await;
     assert!(following.held.is_some());
     assert_eq!(notes(&watch).await, ["a=seen"]);
+
+    // the wait for a frame went on under it: nothing is asked for again
+    faults.health.connected();
+    note(&desk, "b", "written while it was down").await;
+    holds(&watch, &["a=seen", "b=written while it was down"]).await;
+    assert_eq!(watch.following().trouble, None);
+    assert_eq!(faults.fetches.load(Ordering::SeqCst), before);
 }
 
 #[tokio::test]

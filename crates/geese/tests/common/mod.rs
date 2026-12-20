@@ -43,6 +43,8 @@ pub struct Faults {
     pub old: std::sync::Mutex<Option<Checkpoint>>,
     /// How many times the whole repo was fetched.
     pub fetches: AtomicUsize,
+    /// What the source says of its connection, for a test to set.
+    pub health: fastatp::source::HealthWatch,
 }
 
 fn take(count: &AtomicUsize) -> bool {
@@ -162,6 +164,10 @@ impl FrameSource for Wire {
         Box::pin(async move {
             self.stream = None;
         })
+    }
+
+    fn health(&self) -> Option<fastatp::source::HealthWatch> {
+        Some(self.faults.health.clone())
     }
 }
 

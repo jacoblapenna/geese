@@ -264,9 +264,7 @@ pub fn serves_at(public_key: &str, port: u16) -> Result<SocketAddr, TunnelError>
 /// inside the tunnel.
 #[must_use]
 pub fn source(at: SocketAddr, did: &str) -> WebSocketSource {
-    // the watch decides how long silence may last, and asks for the
-    // whole repo when it has: the source does not also hang up by itself
-    WebSocketSource::new(format!("ws://{at}{FIREHOSE_PATH}?did={did}")).recv_timeout(None)
+    WebSocketSource::new(format!("ws://{at}{FIREHOSE_PATH}?did={did}"))
 }
 
 fn command(run: &Run, argv: &[&str]) -> Result<String, TunnelError> {

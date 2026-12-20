@@ -160,13 +160,15 @@ async fn a_peer_that_stops_serving_is_trouble_until_it_serves_again() {
     note(&repo, "a", "seen").await;
     let serving = serve(&host, loopback()).await.unwrap();
     let at = serving.at();
-    let watch = Watch::start(repo.did(), tunnel::source(at, repo.did()), None, pace()).unwrap();
+    // what was open stays open and silent: the source doubts it soon
+    let source = tunnel::source(at, repo.did()).recv_timeout(Some(Duration::from_millis(400)));
+    let watch = Watch::start(repo.did(), source, None, pace()).unwrap();
     until(&watch, "caught up", |following, held| {
         current(following) && held == ["a=seen"]
     })
     .await;
 
-    // no record comes to give it away: the watch finds out by asking
+    // no record comes to give it away: the source says the link is lost
     drop(serving);
     until(&watch, "noticed", |following, held| {
         following.trouble.is_some() && held == ["a=seen"]

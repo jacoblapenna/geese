@@ -24,7 +24,6 @@ use geese::tunnel::TunnelError;
 use geese::userspace::Userspace;
 use geese::watch::{Following, Pace, Watch};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::time::timeout;
 
 const NOTE: &str = "com.example.note";
@@ -109,7 +108,10 @@ async fn a_desk_is_read_through_the_tunnel_until_its_reader_is_evicted() {
         check: Duration::from_millis(400),
         patience: Duration::from_secs(10),
     };
+    // a link that goes silent is doubted soon, and a try given up soon
     let source = reading.source(&hello).unwrap();
+    let source = source.recv_timeout(Some(Duration::from_millis(400)));
+    let source = source.connect_timeout(Duration::from_secs(2));
     // the source reads through the tunnel, and so keeps it up
     drop(reading);
     let watch = Watch::start(desk.did(), source, None, pace).unwrap();
@@ -146,17 +148,13 @@ async fn a_caller_is_named_by_its_tunnel_address_and_heard_from_no_other() {
     let mut listener = listening.listen(PORT).await.unwrap();
     assert_eq!(listener.local_addr().unwrap().port(), PORT);
     let to = (listening.address(), PORT).into();
-    let forward = calling.forward(to).unwrap();
-    assert!(forward.at().ip().is_loopback());
 
     // admitted, but with an address that is not its own: its packets
     // are WireGuard's to drop
     let wrong = format!("{}/128", another.address());
     listening.add_peer(calling.public_key(), &wrong).unwrap();
-    let mut unheard = TcpStream::connect(forward.at()).await.unwrap();
-    unheard.write_all(b"unheard").await.unwrap();
-    let nothing = timeout(Duration::from_secs(2), listener.accept()).await;
-    assert!(nothing.is_err());
+    let unheard = timeout(Duration::from_secs(2), calling.connect(to)).await;
+    assert!(unheard.is_err());
 
     let right = format!("{}/128", calling.address());
     listening.add_peer(calling.public_key(), &right).unwrap();
@@ -164,18 +162,21 @@ async fn a_caller_is_named_by_its_tunnel_address_and_heard_from_no_other() {
         listening.peers().unwrap().get(calling.public_key()),
         Some(&right)
     );
-    let mut near = TcpStream::connect(forward.at()).await.unwrap();
+    let mut near = timeout(Duration::from_secs(30), calling.connect(to))
+        .await
+        .unwrap()
+        .unwrap();
     near.write_all(b"heard").await.unwrap();
     let (mut far, from) = timeout(Duration::from_secs(30), listener.accept())
         .await
         .unwrap();
     assert_eq!(from.ip(), calling.address());
     let mut said = [0u8; 5];
-    far.read_exact(&mut said[..2]).await.unwrap();
-    // whichever connection got through first, it began with the same
-    assert!(&said[..2] == b"he" || &said[..2] == b"un");
+    far.read_exact(&mut said).await.unwrap();
+    assert_eq!(&said, b"heard");
     far.write_all(b"back").await.unwrap();
-    drop(forward);
+    near.read_exact(&mut said[..4]).await.unwrap();
+    assert_eq!(&said[..4], b"back");
 }
 
 #[tokio::test]

@@ -18,15 +18,16 @@
 //!   back for the producer's whole repo, and it carries on from there.
 //!   While it cannot, it keeps what it last verified and says what is
 //!   wrong ([`Following::trouble`]), trying again at a slowing pace.
-//! - **It notices silence.** A quiet repo and a dead link look the same
-//!   to whoever is listening. When nothing at all has come for a while
-//!   ([`Pace::check`]) the watch fetches the whole repo again, waiting
-//!   no longer than [`Pace::patience`] for it. So a producer that is
-//!   gone, or that refuses this peer and sends it nothing, becomes
-//!   trouble within those two times together, and not at the next
-//!   record, which may never come. A stream that keeps delivering is
-//!   never doubted: the watch does not find out by itself that it was
-//!   evicted while frames still arrive.
+//! - **It says when the link is down.** A quiet repo and a dead link
+//!   look the same to whoever is listening, and telling them apart is
+//!   the source's work: FastATP's opens its connection again when
+//!   nothing has come for a while, from where it left off, and keeps
+//!   its health where the watch can read it. The watch looks
+//!   ([`Pace::check`]) while it waits, and a link its source tried to
+//!   open again and could not is trouble, with the source's reason,
+//!   until the source says it is connected again. So a producer that is gone, or that refuses
+//!   this peer, is found out without a record coming, and a quiet repo
+//!   is never fetched again to find out nothing.
 //! - **It never goes backwards.** Given a file to keep its place in, a
 //!   watch started again refuses any state older than the last one it
 //!   held, however validly signed.
@@ -55,7 +56,7 @@ use fastatp::crypto::{AnyPublicKey, decode_did_key};
 use fastatp::mirror::{FollowStatus, RepoMirror};
 use fastatp::repo::{Import, Repo, RepoError};
 use fastatp::resolver::KeyResolver;
-use fastatp::source::FrameSource;
+use fastatp::source::{FrameSource, Health, HealthWatch};
 use fastatp::storage::Storage;
 use thiserror::Error;
 
@@ -112,10 +113,9 @@ pub struct Pace {
     /// The longest wait. Each failure without progress doubles the wait
     /// up to this.
     pub most: Duration,
-    /// The longest the watch hears nothing before it asks the producer
-    /// for its whole repo again. A quiet repo and a dead link look the
-    /// same from here, and asking is how the watch tells them apart.
-    /// Never zero.
+    /// How often the watch looks at what its source says of the link,
+    /// while no frame comes. How long silence may last before the link
+    /// is doubted is the source's to keep. Never zero.
     pub check: Duration,
     /// The longest the watch waits on one answer: the whole repo, or
     /// the stream opening. It has to cover fetching the largest repo
@@ -139,7 +139,7 @@ impl Default for Pace {
         Pace {
             first: Duration::from_secs(1),
             most: Duration::from_secs(60),
-            check: Duration::from_secs(300),
+            check: Duration::from_secs(5),
             patience: Duration::from_secs(60),
         }
     }
@@ -300,8 +300,6 @@ impl Drop for Watch {
 
 /// How a stream ended.
 enum Ended {
-    /// Nothing came for long enough that it is time to ask again.
-    Quiet,
     /// A change came, and the copy on disk is saved from the whole repo.
     Changed,
     /// Something went wrong after frames were taken in.
@@ -362,8 +360,8 @@ impl Run {
                 Err(why) => Ended::Failed(why),
             };
             match ended {
-                // nothing is wrong: it is time to look again
-                Ended::Quiet | Ended::Changed => wait = pace.first,
+                // nothing is wrong: the copy on disk is saved
+                Ended::Changed => wait = pace.first,
                 Ended::Progressed(why) => {
                     self.tell(Some(why)).await;
                     wait = pace.first;
@@ -410,21 +408,49 @@ impl Run {
         Ok(())
     }
 
-    /// Take frames in until one cannot be, or until nothing has come for
-    /// `quiet`.
-    async fn stream(&mut self, quiet: Duration) -> Ended {
+    /// Take frames in until one cannot be. While none comes, what the
+    /// source says of the link is looked at every `look`.
+    async fn stream(&mut self, look: Duration) -> Ended {
         let mut frames = 0;
         let ended = |why: String, frames: usize| match frames {
             0 => Ended::Failed(why),
             _ => Ended::Progressed(why),
         };
+        let health = self.source.health();
         loop {
-            let frame = match tokio::time::timeout(quiet, self.source.next()).await {
-                // whatever was in flight is had again from the whole repo
-                Err(_) => return Ended::Quiet,
-                Ok(Ok(Some(frame))) => frame,
-                Ok(Ok(None)) => return ended("the peer ended its stream".to_owned(), frames),
-                Ok(Err(error)) => return ended(error.to_string(), frames),
+            // the wait for a frame is never dropped: one that was on
+            // its way when the watch looked is still taken in
+            let mut next = self.source.next();
+            let came = loop {
+                if let Ok(came) = tokio::time::timeout(look, &mut next).await {
+                    break came;
+                }
+                let down = match health.as_ref().map(HealthWatch::get) {
+                    // one count is the source doubting a link that went
+                    // quiet, or a drop it has not yet tried to mend; a
+                    // second is a try to reach the peer that failed
+                    Some(Health::Lost {
+                        attempts, reason, ..
+                    }) if attempts > 1 => {
+                        Some(format!("the stream from the peer is down: {reason}"))
+                    }
+                    Some(Health::Connected { .. }) => None,
+                    _ => continue,
+                };
+                let trouble = down
+                    .or_else(|| self.unkept.clone())
+                    .or_else(|| self.uncopied.clone());
+                self.say.send_if_modified(|following| {
+                    let changed = following.trouble != trouble;
+                    following.trouble = trouble;
+                    changed
+                });
+            };
+            drop(next);
+            let frame = match came {
+                Ok(Some(frame)) => frame,
+                Ok(None) => return ended("the peer ended its stream".to_owned(), frames),
+                Err(error) => return ended(error.to_string(), frames),
             };
             let changed = {
                 let mut mirror = self.mirror.write().await;
