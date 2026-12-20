@@ -196,10 +196,14 @@ impl Watch {
     ///
     /// Every change that arrives is saved to disk from what the watch
     /// itself verified and holds, with nothing asked of the producer
-    /// again, and before the place is: a watch started again never
-    /// finds a place newer than its copy. Each save writes the whole
+    /// again, and before the place is. Each save writes the whole
     /// repo out, which suits a repo that changes at a person's pace,
     /// such as the rules a user keeps for a service.
+    ///
+    /// A save the disk refuses is trouble, and the place moves on all
+    /// the same: the place is what stops a watch going backwards. A
+    /// watch started again with a copy older than its place holds
+    /// nothing until it reaches the producer, never the older copy.
     ///
     /// # Errors
     ///

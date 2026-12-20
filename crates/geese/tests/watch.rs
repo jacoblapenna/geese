@@ -473,8 +473,8 @@ async fn a_frozen_copy_older_than_the_place_kept_is_not_held() {
     holds(&watch, &["a=allowed"]).await;
     frozen_as(&kept, &desk).await;
     drop(watch);
-    // the gap a crash can leave: a later state was verified and its
-    // place kept, and the copy was not yet saved
+    // what a save the disk refused leaves: a later state was verified
+    // and its place kept, and the copy was not saved
     desk.delete_record(NOTE, "a").await.unwrap();
     let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
     let place = Some(kept.join("place"));

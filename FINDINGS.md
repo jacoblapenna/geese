@@ -1084,7 +1084,9 @@ for it is deleted. This is the loop Geese exists to run.
   repo again after every commit, only to have bytes to save, and its
   place could be newer than its copy. The mirror now writes out what it
   holds. The copy is saved from that, before the place is, and the
-  second fetch and the gap are both gone.
+  second fetch is gone. The place is older than the copy now only when
+  the disk refuses a save, and then the watch still holds nothing
+  sooner than an older copy.
 - **Workaround 22 (0.5.2).** The source could only dial an address
   through the operating system, so to read through a tunnel run in the
   process Geese listened on a loopback port and carried each connection
