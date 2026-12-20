@@ -554,6 +554,37 @@ async fn three_config_files_make_an_install_that_answers() {
 }
 
 #[tokio::test]
+async fn a_peer_with_no_model_yet_reads_its_services_and_is_asked_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let at = folder.path();
+    let servers = Servers::default();
+    let tool = stand(&servers, service(at, "standin", &standin())).await;
+    let rest = format!(
+        "[peers]\nservices = [\"standin\"]\n\n[pages]\nstandin = \"http://{}/\"\n\n\
+         [dashboard]\nlisten = \"127.0.0.1:0\"\narchive = {:?}\n",
+        tool.peer.page(),
+        at.join("archive")
+    );
+    let me = stand(&servers, config(at, "me", "user", &rest)).await;
+    assert!(me.peer.hello("requests-model").is_err());
+    let base = format!("http://{}", me.peer.page());
+    let (_tool, _) = tool.start().await.unwrap();
+    let (_me, _) = start_connecting(me, &["standin"]).await;
+
+    // the service is read and ruled as it is with a model
+    sign_rules(&base, "standin").await;
+    let seen = state(&base, "a state", |state| Some(state.clone())).await;
+    assert!(seen["model"].is_null(), "{seen}");
+    // and nothing is asked: no ask is signed that nobody would work on
+    let words = json!({ "words": "hello" });
+    let (status, why) = asked(Method::POST, &format!("{base}/api/asks"), Some(words)).await;
+    assert_eq!(status, 400);
+    assert!(why.to_string().contains("no model is added yet"), "{why}");
+    let after = state(&base, "a state", |state| Some(state.clone())).await;
+    assert_eq!(after["asks"], json!([]));
+}
+
+#[tokio::test]
 async fn a_peer_started_again_is_the_same_peer_and_drops_readers_no_longer_named() {
     let folder = tempfile::tempdir().unwrap();
     let at = folder.path();

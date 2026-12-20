@@ -93,6 +93,9 @@ pub enum DashboardError {
     },
 }
 
+/// Why nothing can be asked of a peer no model is added to.
+pub const NO_MODEL: &str = "no model is added yet: add one, and then ask";
+
 /// The repos of one service that the user's peer follows.
 #[derive(Debug)]
 pub struct ServiceView {
@@ -111,19 +114,25 @@ pub struct ServiceView {
 pub struct Views {
     /// Where the loop says how each ask stands.
     pub report: Shelf,
+    /// The model's repos, once a model is added.
+    pub model: Option<ModelView>,
+    /// One for each service.
+    pub services: Vec<ServiceView>,
+}
+
+/// The repos of the model that the user's peer keeps and follows.
+#[derive(Debug)]
+pub struct ModelView {
     /// The repo kept for the model: the requests to it.
     pub requests: Shelf,
     /// The model peer's own repo: its proposals.
     pub proposals: Watch,
-    /// One for each service.
-    pub services: Vec<ServiceView>,
 }
 
 struct Inner {
     user: Arc<User>,
     report: Shelf,
-    requests: Shelf,
-    proposals: Watch,
+    model: Option<ModelView>,
     services: BTreeMap<String, ServiceView>,
 }
 
@@ -392,10 +401,15 @@ impl Dashboard {
         Ok(Dashboard(Arc::new(Inner {
             user,
             report: views.report,
-            requests: views.requests,
-            proposals: views.proposals,
+            model: views.model,
             services,
         })))
+    }
+
+    /// Whether a model is added: until one is, nothing can be asked.
+    #[must_use]
+    pub fn thinks(&self) -> bool {
+        self.0.model.is_some()
     }
 
     async fn seen(&self, view: &ServiceView) -> Option<Seen> {
@@ -466,14 +480,16 @@ impl Dashboard {
                 .map(|(at, work)| (at.rkey().to_owned(), work))
                 .collect()
         };
-        let requests = inner.requests.held::<InferenceRequest>().await;
-        let proposals: HashMap<String, (Ref, InferenceResult)> = {
-            let proposals = inner.proposals.read().await;
-            let proposals = held::<InferenceResult>(&*proposals).into_iter();
-            proposals
+        let mut requests = Vec::new();
+        let mut proposals: HashMap<String, (Ref, InferenceResult)> = HashMap::new();
+        if let Some(model) = &inner.model {
+            requests = model.requests.held::<InferenceRequest>().await;
+            let said = model.proposals.read().await;
+            let said = held::<InferenceResult>(&*said).into_iter();
+            proposals = said
                 .map(|(at, said)| (at.rkey().to_owned(), (at, said)))
-                .collect()
-        };
+                .collect();
+        }
         let mut asks = own::<Ask>(inner.user.main()).await;
         // newest first: an ask's key is the time it was signed
         asks.reverse();
@@ -535,7 +551,7 @@ impl Dashboard {
         json!({
             "asks": asks,
             "services": seen.iter().map(Seen::service).collect::<Vec<_>>(),
-            "model": reading(&inner.proposals),
+            "model": inner.model.as_ref().map(|model| reading(&model.proposals)),
             "archive": {
                 "repos": usage.collect::<Vec<_>>(),
                 "unproved": archive.unproved(),
@@ -548,6 +564,9 @@ impl Dashboard {
         let Some(words) = body.get("words").and_then(Value::as_str) else {
             return Err(Refused::bad("`words` is what you are asking for, as text"));
         };
+        if !self.thinks() {
+            return Err(Refused::bad(NO_MODEL));
+        }
         let ask = self.0.user.ask(words).await?;
         done(&json!({ "ask": named(&ask) }))
     }

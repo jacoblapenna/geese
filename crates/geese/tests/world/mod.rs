@@ -23,7 +23,7 @@ use fastatp::server::RepoHandle;
 use geese::archive::Archive;
 use geese::concierge::{Concierge, ConciergeError, STATE_WORKING, Work};
 use geese::custody::{self, Records};
-use geese::dashboard::{Dashboard, ServiceView, Serving, Views};
+use geese::dashboard::{Dashboard, ModelView, ServiceView, Serving, Views};
 use geese::host::{Host, Reader};
 use geese::inference::{Conversation, Inference, Model, ModelError, Proposal};
 use geese::mcp::{Program, Stdio};
@@ -304,8 +304,10 @@ impl Cast {
         });
         Views {
             report: self.own(&self.report),
-            requests: self.own(&self.requests),
-            proposals,
+            model: Some(ModelView {
+                requests: self.own(&self.requests),
+                proposals,
+            }),
             services: services.collect(),
         }
     }

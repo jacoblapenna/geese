@@ -304,7 +304,7 @@ async fn peer(
         model, services, ..
     } = &read.role
     {
-        seats.push((model.clone(), "model"));
+        seats.extend(model.iter().map(|name| (name.clone(), "model")));
         seats.extend(services.iter().map(|name| (name.clone(), "service")));
     }
     // a closed stderr is no reason for a peer to stop
@@ -395,6 +395,9 @@ async fn act(view: &Dashboard, tell: Tell) -> Result<Told, String> {
     };
     match tell {
         Tell::Ask(words) => {
+            if !view.thinks() {
+                return Err(geese::dashboard::NO_MODEL.to_owned());
+            }
             let asked = view.user().ask(&words).await;
             asked.map(|_| Told::Nothing).map_err(|e| said(&e))
         }

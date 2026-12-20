@@ -744,6 +744,40 @@ fn the_config_is_the_one_named_or_the_apps_own_and_never_one_lying_about() {
     assert_eq!(said, Shown::Phase(Phase::Stopped(nowhere)));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_nothing_is_added_to_opens_on_an_empty_window_and_is_asked_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let config = folder.path().join("me.toml");
+    let mine = alone(folder.path());
+    let (mine, _) = mine.split_once("[peers]").unwrap();
+    let door = format!(
+        "[dashboard]\nlisten = \"127.0.0.1:0\"\narchive = {:?}\n",
+        folder.path().join("archive")
+    );
+    std::fs::write(&config, format!("{mine}{door}")).unwrap();
+    let (shown, mut showing) = mpsc::unbounded_channel();
+    let show: Show = Arc::new(move |said| drop(shown.send(said)));
+    let (tell, told) = mpsc::unbounded_channel();
+    work::start_with(Ok(config), show, told, docker().1, Duration::ZERO);
+    // nobody to connect: the window is the peer's at once
+    let running = |said: &Shown| matches!(said, Shown::Phase(Phase::Running(_)));
+    let Shown::Phase(phase) = until(&mut showing, "the peer", &running).await else {
+        unreachable!()
+    };
+    assert_eq!(phase, Phase::Running(Look::default()));
+    tell.send(Tell::Ask("hello".to_owned())).unwrap();
+    let refused = |said: &Shown| matches!(said, Shown::Refused(..));
+    let Shown::Refused(_, why) = until(&mut showing, "a refusal", &refused).await else {
+        unreachable!()
+    };
+    assert_eq!(why, geese::dashboard::NO_MODEL);
+
+    let (window, _told) = window(phase);
+    assert!(window.find("no-model").is_some());
+    let (window, _told) = self::window(model::sample());
+    assert!(window.find("no-model").is_none());
+}
+
 #[test]
 fn a_peer_that_cannot_start_says_why_in_the_window() {
     assert!(stopped_with(None).contains("me.toml"));
