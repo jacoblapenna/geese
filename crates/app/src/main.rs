@@ -73,10 +73,16 @@ fn first(config: &Path, kept: &Path) -> Result<(), String> {
     if let Some(folder) = config.parent() {
         std::fs::create_dir_all(folder).map_err(said)?;
     }
-    // whole or not there: a file half written is never the config
-    let draft = config.with_extension("toml.new");
+    // whole or not there, and never put over one that is: a draft of
+    // this start's own is linked into place, which fails where a file is
+    let draft = config.with_extension(format!("toml.{}", std::process::id()));
     std::fs::write(&draft, text).map_err(said)?;
-    std::fs::rename(&draft, config).map_err(said)
+    let linked = std::fs::hard_link(&draft, config);
+    drop(std::fs::remove_file(&draft));
+    match linked {
+        Err(there) if there.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        linked => linked.map_err(said),
+    }
 }
 
 /// A name, and what makes a new window the picture of that name.

@@ -751,6 +751,7 @@ async fn the_app_writes_its_own_config_once_and_opens_on_an_empty_window() {
     // the first time, the app writes a peer that names nobody; after
     // that the file is the user's, and is left as it is
     crate::first(&config, &folder.path().join("kept")).unwrap();
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
     let written = std::fs::read_to_string(&config).unwrap();
     std::fs::write(&config, format!("{written}# mine\n")).unwrap();
     crate::first(&config, folder.path()).unwrap();
