@@ -118,7 +118,8 @@ pub struct Config {
 pub struct TunnelConfig {
     /// The interface's name, such as `wg0`.
     pub interface: String,
-    /// The UDP port WireGuard listens on.
+    /// The UDP port WireGuard listens on. A peer that gives no
+    /// endpoint may give 0, for any free port: nobody is told it.
     pub port: u16,
     /// Where other peers send to, as `host:port`: this machine as they
     /// can reach it. It is in the hello this peer hands over. The user's
@@ -367,13 +368,12 @@ impl Config {
             }
             None => {}
         }
-        for (key, port) in [
-            ("port", file.tunnel.port),
-            ("serve_port", file.tunnel.serve_port),
+        // a peer with no endpoint tells nobody the port it listens on:
+        // it sends first, so any free one does
+        for (key, port, told) in [
+            ("port", file.tunnel.port, file.tunnel.endpoint.is_some()),
+            ("serve_port", file.tunnel.serve_port, true),
         ] {
-            // a peer with no endpoint tells nobody the port it listens
-            // on: it sends first, so any free one does
-            let told = key == "serve_port" || file.tunnel.endpoint.is_some();
             if port == 0 && told {
                 return Err(says(format!(
                     "gives [tunnel] {key} as 0: other peers are told this port, so it is one \

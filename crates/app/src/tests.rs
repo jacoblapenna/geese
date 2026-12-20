@@ -745,7 +745,7 @@ fn the_config_is_the_one_named_or_the_apps_own_and_never_one_lying_about() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_peer_nothing_is_added_to_opens_on_an_empty_window_and_is_asked_nothing() {
+async fn the_app_writes_its_own_config_once_and_opens_on_an_empty_window() {
     let folder = tempfile::tempdir().unwrap();
     let config = folder.path().join("me.toml");
     // the first time, the app writes a peer that names nobody; after

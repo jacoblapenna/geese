@@ -421,6 +421,9 @@ fn a_file_that_is_not_a_config_says_what_is_wrong() {
     }
     // a peer with no endpoint tells nobody its port: any free one does
     let quiet = file(top, USER).replace("endpoint =", "# endpoint =");
+    let unserved = quiet.replace("serve_port = 2583", "serve_port = 0");
+    let said = Config::parse(&unserved).unwrap_err().to_string();
+    assert!(said.contains("[tunnel] serve_port as 0"), "{said}");
     let quiet = Config::parse(&quiet.replace("port = 51820", "port = 0")).unwrap();
     assert_eq!(quiet.tunnel.port, 0);
     assert!(matches!(

@@ -13,7 +13,6 @@ mod view;
 mod work;
 
 use std::ffi::OsString;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -68,18 +67,16 @@ fn first(config: &Path, kept: &Path) -> Result<(), String> {
         quoted("state")?,
         quoted("archive")?,
     );
+    if config.exists() {
+        return Ok(());
+    }
     if let Some(folder) = config.parent() {
         std::fs::create_dir_all(folder).map_err(said)?;
     }
-    let new = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(config);
-    match new {
-        Ok(mut file) => file.write_all(text.as_bytes()).map_err(said),
-        Err(there) if there.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => Err(said(error)),
-    }
+    // whole or not there: a file half written is never the config
+    let draft = config.with_extension("toml.new");
+    std::fs::write(&draft, text).map_err(said)?;
+    std::fs::rename(&draft, config).map_err(said)
 }
 
 /// A name, and what makes a new window the picture of that name.
