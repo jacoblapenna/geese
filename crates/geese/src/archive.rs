@@ -45,7 +45,7 @@ use fastatp::proof::{self, Expect};
 use fastatp::repo::{Repo, RepoError};
 use fastatp::resolver::KeyResolver;
 use fastatp::server::{PeerServerError, RepoHandle};
-use fastatp::source::{Checkpoint, FrameSource, SourceError};
+use fastatp::source::{Checkpoint, FrameSource, HealthWatch, SourceError};
 use fastatp::storage::Storage;
 use fastatp::tid::generate_tid;
 use thiserror::Error;
@@ -563,5 +563,9 @@ impl<S: FrameSource> FrameSource for Witness<S> {
 
     fn close(&mut self) -> BoxFuture<'_, ()> {
         self.source.close()
+    }
+
+    fn health(&self) -> Option<HealthWatch> {
+        self.source.health()
     }
 }

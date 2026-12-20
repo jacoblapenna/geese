@@ -176,11 +176,13 @@ it can, it keeps what it last verified and says in plain words what is
 wrong. A peer that was never admitted finds out it has been by trying
 again; nothing is restarted.
 
-A quiet repo and a dead link look the same to whoever is listening, so
-when nothing at all has come for a while the copy asks again. A producer
-that is gone, or that refuses the reader and sends it nothing, is
-reported within that while plus the time allowed for an answer, and not
-at the next record, which may never come.
+A quiet repo and a dead link look the same to whoever is listening.
+Telling them apart is the work of FastATP's source: when nothing has
+come for a while it opens its connection again, from where it left off,
+and keeps its health where the copy can read it. A producer that is
+gone, or that refuses the reader, is reported with the source's own
+reason when a try to reach it fails, and not at the next record, which
+may never come. A quiet repo costs one small reconnect, never a fetch.
 
 It also keeps its place in a small file. A signed state stays validly
 signed for ever, so a copy started again with nothing to compare against
@@ -457,6 +459,12 @@ code is the only way there is on a phone. An agent that holds every
 MCP server's token has nothing like this to offer: its trust is in the
 process, so there is nothing a tunnel would prove.
 
+A repo is read through it by FastATP's own source, which is handed the
+tunnel as its way to open a connection. No port is opened on the
+machine for that, so what reads through the tunnel as this peer is this
+process and nothing else. A kernel interface cannot say as much: any
+program on the machine can use it.
+
 A test stands two such peers on loopback UDP: one admits the other to a
 desk, the other reads it through FastATP's own source, a peer admitted
 with an address that is not its own is not heard, and eviction ends the
@@ -719,29 +727,6 @@ that was designed and never written.
   FastATP: a schema language that could say all of this would no longer
   be atproto's.
 
-### 9. A list of DIDs wrapped in objects
-
-**Found** while the rules named the repos whose calls a service might
-honour (`Caller` in `geese::rules`). That list went when the rules
-stopped leaving the user's peer, and the limit is still FastATP's.
-
-- **What.** The rules name the repos whose calls a service may honour.
-  That is a list of DIDs, and it is written as a list of one-field
-  objects (`[{"repo": "did:key:..."}]`), each holding one DID.
-- **Whose limit.** FastATP's Rust derive. A lexicon can say what the
-  items of an array are, but the derive cannot: a format on a
-  `Vec<String>` does not compile. FastATP's own syntax checks are not
-  public in the `fastatp` crate either, so the application cannot run
-  the DID check itself without copying it.
-- **Cost.** A wire shape with a wrapper nobody asked for, fixed from the
-  first record written.
-- **What it says.** A small gap, and squarely in FastATP: Python's
-  `list[Did]` says this in one line. The fix is on-philosophy (the
-  derive covering more of the Lexicon language it already implements)
-  and is to be raised with FastATP; no public issue is open for it yet.
-  Until it lands the wrapper is the honest form, because a list the
-  lexicon cannot check is worse.
-
 ### 11. The follower FastATP ships cannot see a deletion
 
 **Built** (`geese::watch`).
@@ -765,44 +750,6 @@ stopped leaving the user's peer, and the limit is still FastATP's.
   after its owner deleted it. Two small additions would close it without
   changing the philosophy: a handler for deletions, and read access to
   the verified copy a follow already keeps. To be raised with FastATP;
-  no public issue is open yet.
-
-### 12. A dead link looks like a quiet repo
-
-**Built** (`Pace::check` in `geese::watch`).
-
-- **What.** FastATP's `WebSocketSource` reconnects by itself when a
-  connection drops, for as long as it takes, and says so only in a log
-  line. A reader whose producer is gone, or which was evicted and can no
-  longer connect, waits inside the source and looks, from outside,
-  exactly like a reader of a repo nobody is writing to. Opening the
-  connection has no time limit either. Geese's watch promises to say
-  what is wrong, so it does not rely on the source for that: when
-  nothing at all has arrived for a set time (`Pace::check`) it closes
-  the stream, fetches the producer's whole repo again and reopens,
-  waiting no longer than a second set time for each answer
-  (`Pace::patience`). An unreachable or refusing producer that sends
-  nothing then shows up as trouble within the two together.
-- **Whose limit.** FastATP's. A `FrameSource` has no way to say "I have
-  lost the producer and am trying", and no cheap way to ask "are you
-  there, and am I current".
-- **Cost.** A whole-repo fetch per quiet period per reader (five minutes
-  by default), where one small request would do. On a home network
-  with small repos that is cheap, and it grows with the repo.
-
-  It was met for real in the app. Adding a service first started the
-  whole user's peer again, tunnel and all. The model peer went on
-  holding its connection to a peer that was no longer there, and the
-  assistant was deaf until the quiet period ran out. The app now keeps
-  its tunnel and the repos it serves up across that restart, so no
-  reader is cut off; a real restart of the app still costs its readers
-  up to the quiet period.
-- **What it says.** FastATP's follower is built to keep going, which is
-  right, and has no way to report that it is not getting anywhere, which
-  an application that shows its own health needs. Two on-philosophy
-  additions would remove the re-fetch: a source that reports a lost
-  connection to whoever is driving it, and a way to ask a producer for
-  its latest commit through the same source. To be raised with FastATP;
   no public issue is open yet.
 
 ### 14. Geese speaks MCP with a client of its own
@@ -983,7 +930,7 @@ which no service running a peer of its own could ever have shared.
   for the reader. Geese calls that a hello, and a browser carries one
   each way between two pages (see "A service is connected the way you
   sign up to one" above).
-- **Whose limit.** FastATP's, between Geese's own peers. A `did:key` is
+- **Whose limit.** Nobody's: see the end of this entry. A `did:key` is
   a name that proves who signed something and says nothing about where
   its owner is. A capability record carries a reader's WireGuard key to
   the producer, but that is one direction, and it is written after the
@@ -1009,14 +956,15 @@ which no service running a peer of its own could ever have shared.
     signs a hello for a key of its own just as well. What ties the
     answer to the question is the one-time value the user's peer made.
 - **What it says.** The handshake is small and is the same for a model,
-  a service and, in time, a service's real peer. What is missing is
-  that FastATP does not say what an introduction between two key-named
-  peers holds (a DID, a tunnel key, an address, the repo meant for the
-  other side) or give it one format, so that two FastATP applications
-  are introduced the same way and a QR code or a pasted line would do
-  as well as a redirect. How it travels stays outside FastATP, as it
-  should: an introduction is an act of a person, never of the network.
-  Todo 0181 in FastATP's tracker.
+  a service and, in time, a service's real peer. It is Geese's to
+  compose, and FastATP gave it everything it needed: key-named peers, a
+  capability record, a tunnel that proves the key. Geese first asked
+  FastATP to say what an introduction holds and give it one format.
+  That was decided against (2026-12-19), and rightly: the day FastATP
+  defines the handshake is the day it restricts what can be built on
+  it. An introduction is an act of a person, never of the network, and
+  how an application has its people make one is the application's. This
+  entry stays for its costs, which are real and are Geese's own.
 
 ### 21. A peer is not told when its own repo changes
 
@@ -1030,7 +978,7 @@ which no service running a peer of its own could ever have shared.
   ask also rings a bell (`User::asked`), and the loop wakes on it. The
   loop reads followed repos and its own through one type, `Shelf`, so
   nothing else in it knows which kind it has.
-- **Whose limit.** FastATP's, between parts of one peer. The only way
+- **Whose limit.** Nobody's: see "What it says". The only way
   to a hosted repo's stream is `PeerServer::subscribe`, which takes a
   reader's request and asks the reader gate who is calling. An owner
   that used it would pose as a reader of its own repo and decode frames
@@ -1041,11 +989,12 @@ which no service running a peer of its own could ever have shared.
   test caught exactly that when it deleted an ask through the handle
   and not through `User::take_back`.
 - **What it says.** This is the plumbing FastATP leaves to the
-  application, and Geese's answer is twenty lines. But every peer that
-  acts on its own records will write the same twenty, and get the same
-  edge. A handle that could hand out "this repo has a new commit" to
-  its owner, with no gate and no frames, would close it. Todo 0182 in
-  FastATP's tracker.
+  application, and Geese's answer is twenty lines. Geese first asked
+  for a handle that tells its owner of a new commit. That was decided
+  against (2026-12-19): an application composes this itself with what
+  it has, and a feature that only saves twenty lines is not one FastATP
+  needs. The sharp edge is Geese's to keep blunt, by writing asks in
+  one place.
 - **What was given up.** Before this, the concierge was a peer with a
   key of its own, and the user's peer followed it. A concierge that was
   broken into could ask for calls and could not approve one. Now the
@@ -1055,30 +1004,6 @@ which no service running a peer of its own could ever have shared.
   now the user's peer's), and
   nothing in the install delegates for the user from somewhere the user
   is not.
-
-### 22. A loopback port to read through a tunnel that is not the kernel's
-
-**Built** (`geese::userspace`, `Userspace::forward`).
-
-- **What.** To read another peer's repo through a tunnel run in the
-  process, Geese listens on a loopback port the system picks, carries
-  every connection made to it into the tunnel, and gives FastATP's
-  source that loopback address. One forwarder per repo read, gone when
-  the source is.
-- **Whose limit.** FastATP's. `WebSocketSource` takes a URL and dials it
-  through the operating system, stream and checkpoint both. A
-  connection through an in-process tunnel is a value, not an address
-  the kernel can reach, and the source cannot be handed one.
-- **Cost.** While a forwarder listens, any program on the machine can
-  read through the tunnel as this peer. A kernel interface allows
-  exactly that too, so nothing is lost against today. What is lost is
-  the gain: an in-process tunnel could have been one only this process
-  can use.
-- **What it says.** The reconnecting, the cursor and the checkpoint are
-  worth keeping as FastATP's, which is why Geese did not write a source
-  of its own. A source that takes a connector (host and port in, a
-  stream out) would remove the forwarder and close the gap. Todo 0183
-  in FastATP's tracker.
 
 ### 23. A container's port carried to a peer's own page
 
@@ -1129,6 +1054,27 @@ which no service running a peer of its own could ever have shared.
   nothing else of the user's. That is the argument for the peer design
   made by the thing it replaces.
 
+### 25. A source that doubts a quiet link says it has lost it
+
+**Built** (`Run::stream` in `geese::watch`).
+
+- **What.** When nothing has come for five minutes, FastATP's source
+  opens its connection again. Before it tries, it records its health as
+  lost, with one failed attempt and the reason "no frame in 300s", and
+  logs a warning. A producer that is there and has nothing to say reads,
+  for a moment, exactly as one that dropped the connection. So the
+  watch calls a link down only at the second count, which is the first
+  try to reach the peer that failed.
+- **Whose limit.** FastATP's. `Health` has no state between connected
+  and lost for "checking".
+- **Cost.** One line in Geese, and a warning in the log every five
+  minutes for every quiet repo read. A reader of a peer that vanished
+  without closing its connection, as the app does when it is stopped,
+  finds out when those five minutes are up and not before.
+- **What it says.** Silence is not a failure, and a health that says it
+  is makes every driver count attempts to tell. Todo 0187 in FastATP's
+  tracker.
+
 ## Closed by FastATP
 
 Each of these was found building Geese, written up as a todo for
@@ -1146,7 +1092,25 @@ for it is deleted. This is the loop Geese exists to run.
   work around it and pinned it with a test that would fail the day it
   was fixed. It failed. The server now checks the capability again
   before a frame, and the test asserts the stream ends.
+- **Workaround 9 (0.5.2).** The Rust derive could not say what the
+  items of an array are, so a list of DIDs was written as a list of
+  one-field objects, and FastATP's syntax checks were not public. The
+  derive now takes a format for the items and `fastatp::syntax` is
+  public. Geese had stopped keeping such a list by then, so no code of
+  its own changed.
+- **Workaround 12 (0.5.2).** A source that had lost its producer said
+  so only in a log line, so a dead link looked like a quiet repo. Geese
+  fetched the producer's whole repo again whenever nothing had come for
+  five minutes, to find out. The source now gives up on a silent
+  connection and on a slow one by itself, and keeps its health where
+  its driver can read it. The watch reads that, and the fetch is gone.
+  What is left is workaround 25.
 - **Workaround 13 (0.5.2).** FastATP's HTTP client would not start
   without a certificate store, even for plain HTTP in a tunnel, so
   every image carried one. The image that only reads peers through a
   tunnel now has none, and `tests/tunnel/run.sh` passes with it.
+- **Workaround 22 (0.5.2).** The source could only dial an address
+  through the operating system, so to read through a tunnel run in the
+  process Geese listened on a loopback port and carried each connection
+  in, and any program on the machine could read as this peer while it
+  did. The source now takes a connector, and the forwarder is deleted.

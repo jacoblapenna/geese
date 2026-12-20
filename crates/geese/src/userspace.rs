@@ -18,16 +18,14 @@
 //! - It is served on with [`Userspace::listen`]. Each connection says
 //!   which tunnel address it came from, and a packet from an address its
 //!   sender's key was not admitted with never arrives.
-//! - It is read through with [`Userspace::forward`]. FastATP's source
-//!   dials an address, so one on loopback is listened on and every
-//!   connection to it is carried into the tunnel. This exists because
-//!   that source cannot be handed a connection: while it listens, any
-//!   program on this machine can read through the tunnel as this peer,
-//!   which a kernel interface allows as well.
+//! - It is read through with [`Userspace::connect`], which FastATP's
+//!   source is handed as the way to open every connection it makes. No
+//!   port is opened on this machine for it: what reads through the
+//!   tunnel as this peer is this process and nothing else.
 
 use std::collections::BTreeMap;
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -38,8 +36,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use fastatp::authz::{AuthzError, WireGuardInterface, overlay_address};
-use fastatp::source::{Checkpoint, FrameSource, SourceError, WebSocketSource};
-use futures_core::future::BoxFuture;
+use fastatp::source::WebSocketSource;
 use gotatun::device::{Device, DeviceBuilder, Peer};
 use gotatun::packet::{Ip, Packet, PacketBufPool};
 use gotatun::tun::{IpRecv, IpSend, MtuWatcher};
@@ -47,7 +44,6 @@ use gotatun::udp::socket::UdpSocketFactory;
 use gotatun::x25519::{PublicKey, StaticSecret};
 use ipnetwork::IpNetwork;
 use tokio::sync::mpsc;
-use tokio::task::{JoinHandle, JoinSet};
 use tokio_smoltcp::device::AsyncDevice;
 use tokio_smoltcp::smoltcp::iface::Config;
 use tokio_smoltcp::smoltcp::phy::{DeviceCapabilities, Medium};
@@ -82,7 +78,7 @@ enum Ask {
 /// This peer's WireGuard tunnel, run in this process. See the module.
 ///
 /// It is up for as long as a copy of this is kept, or a [`Listener`] or
-/// a [`Forward`] made from it.
+/// a source made from it.
 #[derive(Clone)]
 pub struct Userspace {
     public_key: String,
@@ -186,44 +182,14 @@ impl Userspace {
         })
     }
 
-    /// Listen on a loopback port the system picks, and carry every
-    /// connection made to it through the tunnel to `to`. See the module
-    /// for why this exists and what it costs.
+    /// Open a connection through the tunnel to `to`, an address inside
+    /// it.
     ///
     /// # Errors
     ///
-    /// When no loopback port can be listened on.
-    pub fn forward(&self, to: SocketAddr) -> io::Result<Forward> {
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        listener.set_nonblocking(true)?;
-        let listener = tokio::net::TcpListener::from_std(listener)?;
-        let at = listener.local_addr()?;
-        let net = self.net.clone();
-        let task = tokio::spawn(async move {
-            // carried connections end with the forwarder: they are this
-            // task's, and are dropped with it
-            let mut carried = JoinSet::new();
-            loop {
-                let Ok((mut near, _)) = listener.accept().await else {
-                    // nothing was accepted: listen on, and not in a spin
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    continue;
-                };
-                let net = net.clone();
-                carried.spawn(async move {
-                    if let Ok(mut far) = net.tcp_connect(to).await {
-                        let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
-                    }
-                });
-                // those that ended are let go of
-                while carried.try_join_next().is_some() {}
-            }
-        });
-        Ok(Forward {
-            at,
-            task,
-            _tunnel: self.clone(),
-        })
+    /// When the stack cannot open it, or the peer there refuses it.
+    pub async fn connect(&self, to: SocketAddr) -> io::Result<TcpStream> {
+        self.net.tcp_connect(to).await
     }
 
     fn ask<T>(&self, ask: impl FnOnce(Asked<T>) -> Ask) -> Result<T, AuthzError> {
@@ -259,19 +225,21 @@ impl WireGuardInterface for Userspace {
 }
 
 /// Another peer's repo is read through the tunnel: FastATP's own source,
-/// dialling a forwarder that is kept for as long as the source is.
+/// opening each of its connections here.
 impl Ground for Userspace {
-    type Source = Forwarded;
+    type Source = WebSocketSource;
 
-    fn source(&self, peer: &Hello) -> Result<Forwarded, PeerError> {
+    fn source(&self, peer: &Hello) -> Result<WebSocketSource, PeerError> {
         let at = tunnel::serves_at(&peer.wg_public_key, peer.serve_port)?;
-        let forward = self
-            .forward(at)
-            .map_err(|error| TunnelError::Inside(error.to_string()))?;
-        Ok(Forwarded {
-            source: tunnel::source(forward.at(), &peer.repo),
-            _forward: forward,
-        })
+        let tunnel = self.clone();
+        let dial = move |host: String, port: u16| {
+            let tunnel = tunnel.clone();
+            async move {
+                let to: IpAddr = host.parse().map_err(io::Error::other)?;
+                tunnel.connect((to, port).into()).await
+            }
+        };
+        Ok(tunnel::source(at, &peer.repo).connector(dial))
     }
 }
 
@@ -299,62 +267,6 @@ impl axum::serve::Listener for Listener {
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
         Ok(self.at)
-    }
-}
-
-/// A loopback address whose connections are carried through the tunnel.
-/// Dropping it stops the listening and ends what it was carrying.
-#[derive(Debug)]
-pub struct Forward {
-    at: SocketAddr,
-    task: JoinHandle<()>,
-    _tunnel: Userspace,
-}
-
-impl Forward {
-    /// The loopback address listened on.
-    #[must_use]
-    pub fn at(&self) -> SocketAddr {
-        self.at
-    }
-}
-
-impl Drop for Forward {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-/// FastATP's source for another peer's repo, and the forwarder it reads
-/// through.
-#[derive(Debug)]
-pub struct Forwarded {
-    source: WebSocketSource,
-    _forward: Forward,
-}
-
-impl FrameSource for Forwarded {
-    fn open(&mut self) -> BoxFuture<'_, Result<(), SourceError>> {
-        self.source.open()
-    }
-
-    fn next(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, SourceError>> {
-        self.source.next()
-    }
-
-    fn advance(&mut self, cursor: i64) {
-        self.source.advance(cursor);
-    }
-
-    fn checkpoint<'a>(
-        &'a mut self,
-        did: &'a str,
-    ) -> BoxFuture<'a, Result<Option<Checkpoint>, SourceError>> {
-        self.source.checkpoint(did)
-    }
-
-    fn close(&mut self) -> BoxFuture<'_, ()> {
-        self.source.close()
     }
 }
 
