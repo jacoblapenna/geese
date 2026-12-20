@@ -13,7 +13,7 @@ mod view;
 mod work;
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rune::dirs::AppDirs;
@@ -41,6 +41,47 @@ fn config(named: Option<OsString>, folder: Option<PathBuf>) -> Result<PathBuf, S
              peer in GEESE_CONFIG"
                 .to_owned(),
         ),
+    }
+}
+
+/// Write the app's own config file `config` the first time the app is
+/// started, and leave one that is there alone. It describes a peer of
+/// the user's own that names nobody yet, kept under `kept`: its keys,
+/// and so its DID and its pen, are minted there when it starts. It
+/// names no place but this machine's own folders and loopback.
+fn first(config: &Path, kept: &Path) -> Result<(), String> {
+    let said = |error: std::io::Error| format!("{} cannot be written: {error}", config.display());
+    let quoted = |folder: &str| {
+        let path = kept.join(folder);
+        let text = path
+            .to_str()
+            .map(|text| toml::Value::from(text).to_string());
+        text.ok_or_else(|| format!("{} is not a path that can be written down", path.display()))
+    };
+    let text = format!(
+        "# Written by Geese the first time it was started. It is yours to change.\n\
+         name = \"me\"\nrole = \"user\"\nstate = {}\n\n\
+         # no endpoint: this peer sends first, from any free port\n\
+         [tunnel]\ninterface = \"geese\"\nport = 0\nserve_port = 2583\n\n\
+         [dashboard]\nlisten = \"127.0.0.1:0\"\narchive = {}\n",
+        quoted("state")?,
+        quoted("archive")?,
+    );
+    if config.exists() {
+        return Ok(());
+    }
+    if let Some(folder) = config.parent() {
+        std::fs::create_dir_all(folder).map_err(said)?;
+    }
+    // whole or not there, and never put over one that is: a draft of
+    // this start's own is linked into place, which fails where a file is
+    let draft = config.with_extension(format!("toml.{}", std::process::id()));
+    std::fs::write(&draft, text).map_err(said)?;
+    let linked = std::fs::hard_link(&draft, config);
+    drop(std::fs::remove_file(&draft));
+    match linked {
+        Err(there) if there.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        linked => linked.map_err(said),
     }
 }
 
@@ -95,8 +136,16 @@ fn main() {
     let (tell, told) = mpsc::unbounded_channel();
     // a picture of a scene is of the scene: no peer is started under it
     if !std::env::args().any(|argument| argument == "--scene") {
-        let folder = AppDirs::new(APP).map(|dirs| dirs.config().to_owned());
-        let config = config(std::env::var_os("GEESE_CONFIG"), folder);
+        let dirs = AppDirs::new(APP);
+        let folder = dirs.as_ref().map(|dirs| dirs.config().to_owned());
+        let named = std::env::var_os("GEESE_CONFIG").filter(|named| !named.is_empty());
+        // a file the user named is theirs to write; the app's own is
+        // written the first time there is none
+        let own = dirs.filter(|_| named.is_none());
+        let config = config(named, folder).and_then(|config| {
+            own.map_or(Ok(()), |dirs| first(&config, dirs.data()))?;
+            Ok(config)
+        });
         work::start(config, show, told);
     }
     app.init(move || State::new(tell)).run();

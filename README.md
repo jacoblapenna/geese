@@ -267,6 +267,12 @@ they are connected it shows:
 The dashboard is still served at the app's `[dashboard]` address as
 before.
 
+The first time the app is started with no config file of its own, it
+writes one: a peer that names nobody, kept in the app's own data folder.
+Its keys, and so its DID and its pen, are minted when it starts, and the
+window opens empty, ready for a model and services to be added. A file
+named in `GEESE_CONFIG` is yours to write and is never written for you.
+
 The app's peer needs no port anyone can reach. Leave `endpoint` out of
 its `[tunnel]` and it hands over a hello with no address: it sends first
 to every peer it is connected to, and each answers where that came from.
