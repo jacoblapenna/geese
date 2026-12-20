@@ -668,17 +668,30 @@ check holds every copy to its original.
 - **What it says.** Neutral. It is the price of sealing peers from each
   other, and the references keep every copy checkable.
 
-### 7. The dashboard cannot start a peer
+### 7. The app starts a service's container, as the user
 
-**Designed.**
+**Built** (`crates/app/src/add.rs`), replacing a `geese add` command
+that was designed and never written.
 
-- **What.** A `geese add` command, run on the host, creates and starts a
-  service peer's container. The dashboard manages a peer only once it
-  exists.
-- **Whose limit.** Docker's: starting a container needs the Docker
-  socket, which is root on the host, and a web page must not hold that.
-- **Cost.** Setup is split between a terminal and the dashboard.
-- **What it says.** Nothing about FastATP.
+- **What.** "Add a service" in the app writes the service peer's config
+  file and runs `docker` twice: a network of its own, then one
+  container on it with the page and the tunnel port published on
+  loopback only and every capability dropped but `NET_ADMIN`. It waits
+  for the page to answer, and takes everything away again if it does
+  not. The user's own config file is not written; the added services
+  are read from a folder beside it.
+- **Whose limit.** MCP's and Docker's. A service that was a peer would
+  be running somewhere of its own, and adding it would be connecting to
+  it. An MCP server is a program that somebody has to run.
+- **Cost.** Whoever may run `docker` on Linux may do anything on the
+  machine, so the app asks for that much of the user. It holds no
+  socket and no privilege of its own: it runs the program the user
+  could run. A web page could not have done this, which is why the
+  design first put it in a terminal; an app that is the user's own
+  process can.
+- **What it says.** Nothing about FastATP. It does say what the stand-in
+  is for: the day a service runs a peer of its own, this whole entry is
+  deleted and nothing else changes.
 
 ### 8. Rules a lexicon cannot say
 
@@ -816,6 +829,14 @@ that fails the day FastATP closes it.
 - **Cost.** A whole-repo fetch per quiet period per reader (five minutes
   by default), where one small request would do. On a home network
   with small repos that is cheap, and it grows with the repo.
+
+  It was met for real in the app. Adding a service first started the
+  whole user's peer again, tunnel and all. The model peer went on
+  holding its connection to a peer that was no longer there, and the
+  assistant was deaf until the quiet period ran out. The app now keeps
+  its tunnel and the repos it serves up across that restart, so no
+  reader is cut off; a real restart of the app still costs its readers
+  up to the quiet period.
 - **What it says.** FastATP's follower is built to keep going, which is
   right, and has no way to report that it is not getting anywhere, which
   an application that shows its own health needs. Two on-philosophy

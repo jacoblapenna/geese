@@ -133,6 +133,23 @@ fn words<'de, D: serde::Deserializer<'de>>(said: D) -> Result<Option<String>, D:
     Ok(Value::deserialize(said)?.as_str().map(str::to_owned))
 }
 
+/// A server found in a registry, and what adding it would do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    /// The server's name in the registry, and the version found.
+    pub name: String,
+    /// What the registry says it does.
+    pub description: String,
+    /// The program that would be run, as one line.
+    pub command: String,
+    /// The image its container would be run from.
+    pub image: String,
+    /// What would be typed on the service peer's own page.
+    pub typed: Vec<String>,
+    /// A name for it among the user's services, to start from.
+    pub called: String,
+}
+
 /// A call walked back to the words it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Walk {
@@ -165,6 +182,18 @@ impl Look {
     /// When it is not shaped as this window reads it.
     pub fn read(state: &Value) -> Result<Look, String> {
         Look::deserialize(state).map_err(|error| error.to_string())
+    }
+}
+
+/// A server found, for a picture of the window.
+pub fn sample_offer() -> Offer {
+    Offer {
+        name: "com.example/clock 1.4.0".to_owned(),
+        description: "Tells the time in any timezone.".to_owned(),
+        command: "uvx clock-mcp==1.4.0".to_owned(),
+        image: "geese-standin:python".to_owned(),
+        typed: vec!["CLOCK_TOKEN".to_owned()],
+        called: "clock".to_owned(),
     }
 }
 

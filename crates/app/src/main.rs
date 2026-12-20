@@ -5,6 +5,7 @@
 //! same config file `geese run` does, from `GEESE_CONFIG` or from
 //! `me.toml` in the app's own config folder.
 
+mod add;
 mod model;
 #[cfg(test)]
 mod tests;
@@ -71,6 +72,11 @@ fn main() {
         ("services", |state| {
             state.phase = model::sample();
             state.services = true;
+        }),
+        ("adding", |state| {
+            state.phase = model::sample();
+            state.services = true;
+            state.show(Shown::Found(model::sample_offer()));
         }),
         ("walked", |state| {
             state.phase = model::sample();
