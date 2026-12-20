@@ -326,6 +326,58 @@ fn alone(folder: &std::path::Path) -> String {
     )
 }
 
+/// A Docker that keeps what it is told to make, in place of making it:
+/// every program run, and what is there by kind and name. It fails to
+/// start a container when `broken`, having made it, and cannot take a
+/// network away when `stuck`.
+#[derive(Default)]
+struct Docker {
+    ran: Vec<Vec<String>>,
+    there: std::collections::BTreeSet<(String, String)>,
+    broken: bool,
+    stuck: bool,
+}
+
+impl Docker {
+    fn run(&mut self, argv: &[String]) -> Result<(), String> {
+        self.ran.push(argv.to_vec());
+        let words: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let named = |kind: &str, name: &str| (kind.to_owned(), name.to_owned());
+        match words[1..] {
+            [kind, "inspect", name] => {
+                if !self.there.contains(&named(kind, name)) {
+                    return Err(format!("no such {kind}"));
+                }
+            }
+            ["network", "create", name] => drop(self.there.insert(named("network", name))),
+            ["run", _, "--name", name, ..] => {
+                self.there.insert(named("container", name));
+                self.there.insert(named("volume", name));
+                if self.broken {
+                    return Err("no such image".to_owned());
+                }
+            }
+            ["rm", "--force", name] => drop(self.there.remove(&named("container", name))),
+            ["network", "rm", _] if self.stuck => return Err("the network is in use".to_owned()),
+            [kind, "rm", name] => drop(self.there.remove(&named(kind, name))),
+            _ => return Err(format!("not a thing this Docker does: {words:?}")),
+        }
+        Ok(())
+    }
+
+    /// The programs run that were not looking to see what is there.
+    fn did(&self) -> Vec<String> {
+        let did = self.ran.iter().filter(|argv| argv[2] != "inspect");
+        did.map(|argv| argv[1..3].join(" ")).collect()
+    }
+}
+
+fn docker() -> (Arc<std::sync::Mutex<Docker>>, add::Run) {
+    let docker = Arc::new(std::sync::Mutex::new(Docker::default()));
+    let run = docker.clone();
+    (docker, Arc::new(move |argv| run.lock().unwrap().run(argv)))
+}
+
 const SETTINGS: &str = "docker = \"podman\"\n\n[images]\nnode = \"example/standin:node\"\n\
                         python = \"example/standin:python\"\n";
 
@@ -336,14 +388,7 @@ async fn a_service_is_found_shown_and_started_and_the_peer_comes_back_naming_it(
     let mine = alone(folder.path());
     std::fs::write(&config, &mine).unwrap();
     // every program the app runs, in place of running it
-    let ran = Arc::new(std::sync::Mutex::new(Vec::<Vec<String>>::new()));
-    let run: add::Run = {
-        let ran = ran.clone();
-        Arc::new(move |argv| {
-            ran.lock().unwrap().push(argv.to_vec());
-            Ok(())
-        })
-    };
+    let (ran, run) = docker();
     let (shown, mut showing) = mpsc::unbounded_channel();
     let show: Show = Arc::new(move |said| drop(shown.send(said)));
     let (tell, told) = mpsc::unbounded_channel();
@@ -397,7 +442,7 @@ async fn a_service_is_found_shown_and_started_and_the_peer_comes_back_naming_it(
     // a name that is no peer's is refused, and nothing is started
     tell.send(Tell::Add("My Clock".to_owned())).unwrap();
     until(&mut showing, "a refusal", &refused).await;
-    assert!(ran.lock().unwrap().is_empty());
+    assert!(ran.lock().unwrap().ran.is_empty());
 
     tell.send(Tell::Add(offer.called)).unwrap();
     let named = |said: &Shown| matches!(said, Shown::Phase(Phase::Connecting { seats, .. }) if seats.len() == 2);
@@ -408,7 +453,19 @@ async fn a_service_is_found_shown_and_started_and_the_peer_comes_back_naming_it(
     );
 
     // its network, then its container: on loopback, with one privilege
-    let ran = ran.lock().unwrap().clone();
+    // nothing of its name was there; then its network, then its container
+    assert_eq!(
+        ran.lock().unwrap().did(),
+        ["network create", "run --detach"]
+    );
+    let ran: Vec<_> = ran
+        .lock()
+        .unwrap()
+        .ran
+        .clone()
+        .into_iter()
+        .skip(3)
+        .collect();
     assert_eq!(ran[0], ["podman", "network", "create", "geese-clock"]);
     let started = ran[1].join(" ");
     assert!(started.starts_with("podman run --detach --name geese-clock --network geese-clock"));
@@ -446,14 +503,7 @@ async fn a_service_whose_page_never_answers_is_taken_away_again() {
     let at = registry("clock-mcp", "1.4.0", &[]).await;
     let settings = format!("registry = {at:?}\n{SETTINGS}");
     std::fs::write(folder.path().join("app.toml"), settings).unwrap();
-    let ran = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let run: add::Run = {
-        let ran = ran.clone();
-        Arc::new(move |argv| {
-            ran.lock().unwrap().push(argv[1..3].join(" "));
-            Ok(())
-        })
-    };
+    let (ran, run) = docker();
     let (shown, mut showing) = mpsc::unbounded_channel();
     let show: Show = Arc::new(move |said| drop(shown.send(said)));
     let (tell, told) = mpsc::unbounded_channel();
@@ -470,12 +520,17 @@ async fn a_service_whose_page_never_answers_is_taken_away_again() {
         unreachable!()
     };
     assert!(why.contains("its page did not answer"), "{why}");
-    // started, then taken away: container, network and file
-    let ran = ran.lock().unwrap().clone();
-    assert_eq!(
-        ran,
-        ["network create", "run --detach", "rm --force", "network rm"]
-    );
+    // started, then taken away: container, its state, network and file
+    let ran = ran.lock().unwrap();
+    let all = [
+        "network create",
+        "run --detach",
+        "rm --force",
+        "volume rm",
+        "network rm",
+    ];
+    assert_eq!(ran.did(), all);
+    assert!(ran.there.is_empty());
     assert!(!folder.path().join("services/clock.toml").exists());
 }
 
@@ -515,24 +570,35 @@ fn a_service_that_cannot_be_started_leaves_nothing_behind() {
     };
     let planned = add::planned(&config, &settings, &found, "clock", (18200, 18201)).unwrap();
     assert!(planned.start[1].last().unwrap() == "example/standin:node");
-    // the container fails to start: its network and its file are gone
-    let ran = std::sync::Mutex::new(Vec::new());
-    let failing: add::Run = Arc::new(move |argv| {
-        ran.lock().unwrap().push(argv[1].clone());
-        let ran = ran.lock().unwrap().join(" ");
-        if argv[1] == "run" {
-            Err(format!("no such image, after: {ran}"))
-        } else {
-            Ok(())
-        }
-    });
+    // something of that name is in Docker already, and is not this
+    // service's: nothing is made, and nothing is taken away
+    let (theirs, run) = docker();
+    let other = ("volume".to_owned(), "geese-clock".to_owned());
+    theirs.lock().unwrap().there.insert(other.clone());
+    let said = add::add(&config, &planned, &run).unwrap_err();
+    assert!(
+        said.contains("a volume called geese-clock already"),
+        "{said}"
+    );
+    assert!(theirs.lock().unwrap().did().is_empty() && !planned.file.exists());
+    assert!(theirs.lock().unwrap().there.contains(&other));
+
+    // the container fails to start, having been made: it, its state, its
+    // network and its file are gone
+    let (broken, failing) = docker();
+    broken.lock().unwrap().broken = true;
     let said = add::add(&config, &planned, &failing).unwrap_err();
-    assert!(said.contains("no such image, after: network run"), "{said}");
-    assert!(!planned.file.exists());
+    assert_eq!(said, "no such image");
+    assert!(broken.lock().unwrap().there.is_empty() && !planned.file.exists());
     assert!(!add::merged(&config).unwrap().contains("clock"));
+    // and what could not be taken away is said, never passed over
+    broken.lock().unwrap().stuck = true;
+    let said = add::add(&config, &planned, &failing).unwrap_err();
+    assert!(said.ends_with("Not all of it could be taken away again: the network is in use"));
+    assert_eq!(broken.lock().unwrap().there.len(), 1);
 
     // started, it is named in this peer's config with its page
-    let run: add::Run = Arc::new(|_| Ok(()));
+    let (_made, run) = docker();
     add::add(&config, &planned, &run).unwrap();
     let merged = add::merged(&config).unwrap();
     let read = Config::parse(&merged).unwrap();
@@ -545,9 +611,17 @@ fn a_service_that_cannot_be_started_leaves_nothing_behind() {
     assert_eq!(services, &["clock"]);
     assert_eq!(pages["clock"], "http://127.0.0.1:18200/");
     // one that is there is never written over, and nothing is run for it
-    let said = add::add(&config, &planned, &failing).unwrap_err();
+    let (again, run) = docker();
+    let said = add::add(&config, &planned, &run).unwrap_err();
     assert!(said.contains("clock.toml"), "{said}");
-    assert!(planned.file.exists());
+    assert!(planned.file.exists() && again.lock().unwrap().did().is_empty());
+    // and a folder of services that cannot be read is not an empty one
+    let folder_of = planned.file.parent().unwrap();
+    std::fs::rename(folder_of, folder.path().join("aside")).unwrap();
+    std::fs::write(folder_of, "not a folder").unwrap();
+    assert!(add::merged(&config).unwrap_err().contains("cannot be read"));
+    std::fs::remove_file(folder_of).unwrap();
+    std::fs::rename(folder.path().join("aside"), folder_of).unwrap();
     // nor is one the user's own file names already
     let model = add::planned(&config, &settings, &found, "model", (18202, 18203)).unwrap();
     let said = add::add(&config, &model, &run).unwrap_err();
@@ -583,9 +657,22 @@ fn a_server_is_looked_up_and_started_from_the_window_once() {
     // one press starts one container
     assert!(window.find("adding").is_some());
     assert!(window.find("add-start").is_none());
+    // nothing else is looked up while one is being started
+    press(&mut window, "find");
+    assert!(told.try_recv().is_err());
     // it could not be started: the form is there to try again
     let refused = Shown::Refused(Tell::Add("clock".to_owned()), "no such image".to_owned());
     window.state.show(refused);
+    window.invalidate();
+    window.frame(1.0 / 60.0);
+    // looking another up puts away what was found before
+    press(&mut window, "find");
+    assert_eq!(
+        told.try_recv().unwrap(),
+        Tell::Find("com.example/clock".to_owned())
+    );
+    assert!(window.find("offer").is_none() && window.find("add-start").is_none());
+    window.state.show(Shown::Found(model::sample_offer()));
     window.invalidate();
     window.frame(1.0 / 60.0);
     press(&mut window, "add-start");

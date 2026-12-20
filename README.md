@@ -318,9 +318,10 @@ The app then starts one container for it, on a Docker network of its
 own, with its page and its tunnel port published on your loopback and
 nowhere else, and with every capability dropped but the one a peer
 needs to set up its tunnel. When its page answers, your peer names it
-and it appears with a Connect button like any other. If it cannot be
-started, or its page never answers, what was started is taken away
-again.
+and it appears with a Connect button like any other. If Docker already
+has a container, a volume or a network of that name, nothing is done.
+If it cannot be started, or its page never answers, what was started is
+taken away again, and anything that could not be is said.
 
 What the app needs to be told is in `app.toml`, beside your peer's
 config file:
@@ -339,9 +340,9 @@ config its container reads. Your own config file is never written to.
 To remove a service, stop the app, then:
 
 ```bash
-docker rm --force --volumes geese-<name>
-docker network rm geese-<name>
+docker rm --force geese-<name>
 docker volume rm geese-<name>
+docker network rm geese-<name>
 rm services/<name>.toml
 ```
 

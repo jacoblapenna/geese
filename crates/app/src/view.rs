@@ -122,7 +122,9 @@ impl State {
     /// Ask the registry for the server whose name was typed.
     fn find(&mut self) {
         let name = self.find.text.trim().to_owned();
-        if !name.is_empty() {
+        if !name.is_empty() && !self.adding {
+            // what was found before is not what is being looked for now
+            self.offer = None;
             self.tell(Tell::Find(name));
         }
     }

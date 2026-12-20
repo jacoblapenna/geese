@@ -109,12 +109,16 @@ pub fn merged(config: &Path) -> Result<String, String> {
     };
     let mut whole = read(config)?;
     let mut added = Vec::new();
-    // a folder that is not there holds no services
-    for entry in std::fs::read_dir(services(config))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
+    let folder = services(config);
+    let unread = |error: std::io::Error| format!("{} cannot be read: {error}", folder.display());
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(entries) => entries.collect::<Result<Vec<_>, _>>().map_err(unread)?,
+        // a folder that is not there holds no services; one that cannot
+        // be read is never taken for an empty one
+        Err(none) if none.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(unread(error)),
+    };
+    for entry in entries {
         let path = entry.path();
         let name = path.file_stem().and_then(|name| name.to_str());
         if let (Some(name), Some("toml")) = (name, path.extension().and_then(|e| e.to_str())) {
@@ -212,6 +216,18 @@ pub fn program(argv: &[String]) -> Result<(), String> {
     Err(format!("{} failed: {}", argv.join(" "), said.trim()))
 }
 
+/// Something in Docker that a service is given: how to see whether it
+/// is there, and how to take it away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    /// What it is, in a word.
+    pub what: &'static str,
+    /// The program that succeeds when it is there.
+    pub probe: Vec<String>,
+    /// The program that takes it away.
+    pub remove: Vec<String>,
+}
+
 /// A service about to be added: its file, and what starts and removes
 /// its container.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,10 +236,12 @@ pub struct Planned {
     pub file: PathBuf,
     /// What is written in it.
     pub text: String,
+    /// The name its container, its network and its state go by.
+    pub held: String,
     /// The programs run to start it, in order.
     pub start: Vec<Vec<String>>,
-    /// The programs run to take away what was started, in order.
-    pub undo: Vec<Vec<String>>,
+    /// What is made in Docker for it, in the order it is taken away.
+    pub made: Vec<Held>,
 }
 
 /// Plan the service peer for `found`, called `called` by the user, with
@@ -313,38 +331,50 @@ pub fn planned(
             settings.image(found.runtime),
         ]),
     ];
-    let undo = vec![
-        docker(&["rm", "--force", "--volumes", &held]),
-        docker(&["network", "rm", &held]),
+    let made = |what, kind: &str, remove: &[&str]| Held {
+        what,
+        probe: docker(&[kind, "inspect", &held]),
+        remove: docker(remove),
+    };
+    let made = vec![
+        made("container", "container", &["rm", "--force", &held]),
+        made("volume", "volume", &["volume", "rm", &held]),
+        made("network", "network", &["network", "rm", &held]),
     ];
     Ok(Planned {
         file,
         text,
+        held: held.clone(),
         start,
-        undo,
+        made,
     })
 }
 
-/// Add what was planned: write the file, see that this peer's config
-/// still reads with it, and start the container. If any of it fails,
-/// what was done is undone.
+/// Add what was planned: see that nothing in Docker has its name, write
+/// the file, see that this peer's config still reads with it, and start
+/// the container. If any of it fails, what was done is undone.
 ///
 /// # Errors
 ///
-/// When a service of that name is there already, the config would not
-/// read, or a program fails.
+/// When a service of that name is there already, in the folder or in
+/// Docker, the config would not read, or a program fails.
 pub fn add(config: &Path, planned: &Planned, run: &Run) -> Result<(), String> {
+    // nothing by this name is anybody's but this service's from here on,
+    // which is what lets an undo take away whatever has the name
+    if let Some(there) = planned.made.iter().find(|made| run(&made.probe).is_ok()) {
+        return Err(format!(
+            "Docker has a {} called {} already: choose another name, or take that one away",
+            there.what, planned.held
+        ));
+    }
     let disk = |error: std::io::Error| format!("{}: {error}", planned.file.display());
     if let Some(folder) = planned.file.parent() {
         std::fs::create_dir_all(folder).map_err(disk)?;
     }
     // never over one that is there: that service is running
     let mut file = std::fs::OpenOptions::new();
-    let mut file = file
-        .write(true)
-        .create_new(true)
-        .open(&planned.file)
-        .map_err(disk)?;
+    let file = file.write(true).create_new(true).open(&planned.file);
+    let mut file = file.map_err(disk)?;
     let done = std::io::Write::write_all(&mut file, planned.text.as_bytes())
         .map_err(disk)
         .and_then(|()| {
@@ -352,18 +382,22 @@ pub fn add(config: &Path, planned: &Planned, run: &Run) -> Result<(), String> {
             Config::parse(&text).map_err(|error| format!("with it, this peer's config {error}"))
         })
         .and_then(|_| planned.start.iter().try_for_each(|argv| run(argv)));
-    if done.is_err() {
-        undo(planned, run);
-    }
-    done
+    done.map_err(|why| format!("{why}{}", undo(planned, run)))
 }
 
-/// Take away what adding `planned` started, and its file.
-pub fn undo(planned: &Planned, run: &Run) {
-    // a program that fails here failed because there was nothing of its
-    // to take away
-    for argv in &planned.undo {
-        drop(run(argv));
-    }
+/// Take away what adding `planned` made, and its file. Answers with
+/// nothing, or with what could not be taken away, to be said after why
+/// it is being taken away.
+pub fn undo(planned: &Planned, run: &Run) -> String {
     drop(std::fs::remove_file(&planned.file));
+    // only what is there: a program that fails here has left something
+    let there = planned.made.iter().filter(|made| run(&made.probe).is_ok());
+    let left: Vec<String> = there.filter_map(|made| run(&made.remove).err()).collect();
+    if left.is_empty() {
+        return String::new();
+    }
+    format!(
+        ". Not all of it could be taken away again: {}",
+        left.join("; ")
+    )
 }

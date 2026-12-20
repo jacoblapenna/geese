@@ -202,11 +202,13 @@ impl Adder {
         added.await.map_err(|error| error.to_string())??;
         // it is there to be connected once its own page answers
         if !answers(ports.0, self.page_within).await {
-            add::undo(&planned, &self.run);
+            let run = self.run.clone();
+            let undone = tokio::task::spawn_blocking(move || add::undo(&planned, &run));
             return Err(format!(
                 "{called} was started, and its page did not answer within {} seconds, so it \
-                 was taken away again",
-                self.page_within.as_secs()
+                 was taken away again{}",
+                self.page_within.as_secs(),
+                undone.await.map_err(|error| error.to_string())?
             ));
         }
         self.found = None;
