@@ -444,12 +444,12 @@ async fn a_frozen_copy_is_held_again_with_the_producer_out_of_reach() {
     frozen_as(&kept, &desk).await;
     let before = faults.fetches.load(Ordering::SeqCst);
 
-    // a change that comes down the stream is saved too, from the whole
-    // repo
+    // a change that comes down the stream is saved too, from what the
+    // watch holds: the producer is not asked again
     note(&desk, "b", "came later").await;
     holds(&watch, &["a=there at the start", "b=came later"]).await;
     frozen_as(&kept, &desk).await;
-    assert!(faults.fetches.load(Ordering::SeqCst) > before);
+    assert_eq!(faults.fetches.load(Ordering::SeqCst), before);
     drop(watch);
 
     // started again, and the producer answers nothing
@@ -473,8 +473,8 @@ async fn a_frozen_copy_older_than_the_place_kept_is_not_held() {
     holds(&watch, &["a=allowed"]).await;
     frozen_as(&kept, &desk).await;
     drop(watch);
-    // the gap a crash can leave: a later state was verified and its
-    // place kept, and the copy was not yet saved
+    // what a save the disk refused leaves: a later state was verified
+    // and its place kept, and the copy was not saved
     desk.delete_record(NOTE, "a").await.unwrap();
     let (wire, _) = Wire::new(&host, &reader.wg_public_key, desk.did());
     let place = Some(kept.join("place"));

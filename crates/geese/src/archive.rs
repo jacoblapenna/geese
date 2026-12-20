@@ -38,15 +38,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use fastatp::BoxFuture;
-use fastatp::crypto::decode_did_key;
-use fastatp::dagcbor::{self, Value};
-use fastatp::mirror::RepoMirror;
+use fastatp::dagcbor::Value;
+use fastatp::mirror::{RepoMirror, decode_frame};
 use fastatp::proof::{self, Expect};
-use fastatp::repo::{Repo, RepoError};
+use fastatp::repo::RepoError;
 use fastatp::resolver::KeyResolver;
 use fastatp::server::{PeerServerError, RepoHandle};
 use fastatp::source::{Checkpoint, FrameSource, HealthWatch, SourceError};
-use fastatp::storage::Storage;
 use fastatp::tid::generate_tid;
 use thiserror::Error;
 
@@ -332,9 +330,9 @@ impl Archive {
             // the blocks a commit travels with are the commit, every
             // tree node it changed and every record it wrote: a proof of
             // each of those records as it stands. A commit that writes
-            // many records is kept, and checked, once for each: cutting
-            // one record's path out of it takes the tree code FastATP
-            // keeps to itself
+            // many records is kept, and checked, once for each: the
+            // archive is in front of the copy, and has no tree to cut
+            // one record's path from
             self.keep(&blocks, did, &path).await?;
         }
         Ok(())
@@ -348,14 +346,10 @@ impl Archive {
     ///
     /// When the disk refuses.
     pub async fn checkpoint(&self, did: &str, car: &[u8]) -> Result<(), ArchiveError> {
-        let Ok(key) = decode_did_key(did) else {
-            return Ok(());
-        };
         let mut mirror = RepoMirror::new(did, KeyResolver);
         if mirror.load_checkpoint(car).await.is_err() {
             return Ok(());
         }
-        let mut wanted = Vec::new();
         for (path, cid) in mirror.entries() {
             let Some((collection, rkey)) = path.split_once('/') else {
                 continue;
@@ -363,19 +357,11 @@ impl Archive {
             let Some(file) = self.file(did, collection, rkey, &cid.to_string()) else {
                 continue;
             };
-            if !self.holds(&file, did, path, &cid.to_string()).await? {
-                wanted.push((collection, rkey, path));
+            if self.holds(&file, did, path, &cid.to_string()).await? {
+                continue;
             }
-        }
-        if wanted.is_empty() {
-            return Ok(());
-        }
-        // a repo with no pen, in memory, only to cut one proof a record
-        let Ok(repo) = Repo::from_car(did, car, &key, Storage::memory()).await else {
-            return Ok(());
-        };
-        for (collection, rkey, path) in wanted {
-            if let Ok(proof) = repo.prove(collection, rkey) {
+            // cut by the mirror that just verified the repo
+            if let Ok(proof) = mirror.prove(collection, rkey) {
                 self.keep(&proof, did, path).await?;
             }
         }
@@ -495,8 +481,7 @@ fn proofs_in(folder: &Path) -> Result<Vec<(PathBuf, [String; 4])>, ArchiveError>
 /// The blocks a `#commit` frame of the repo of `did` carries, and the
 /// paths of the records it created or changed.
 fn commit_of(did: &str, frame: &[u8]) -> Option<(Vec<u8>, Vec<String>)> {
-    let (header, rest) = dagcbor::decode_first(frame).ok()?;
-    let (body, _) = dagcbor::decode_first(rest).ok()?;
+    let (header, body) = decode_frame(frame).ok()?;
     if header.get("t")?.as_str()? != "#commit" || body.get("repo")?.as_str()? != did {
         return None;
     }

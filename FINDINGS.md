@@ -272,7 +272,8 @@ own notion of a repo this host has no pen for. It takes only states
 that verify under the owner's key and are newer than the one held. A
 service peer used it to keep the user's rules across a restart, when
 the service peer was what decided. Keeping that copy took about forty
-lines. Keeping it current is workaround 15.
+lines, and keeping it current takes nothing from the owner: each
+change is saved from what the watch already verified and holds.
 
 ### A model that was talked into something can only write a record
 
@@ -597,26 +598,21 @@ was not to move the secret at all.
 - **Cost.** A second store, and a trail only as complete as what the
   user's peer read. A record written and deleted while it was not
   following was never seen.
-- **A second cost, inside FastATP.** A proof is cut by a `Repo`
-  (`Repo::prove`), which needs no signing key, only the blocks. A
-  follower holds a `RepoMirror`, which has verified everything a proof
-  needs and cannot cut one. So the archive stands in
-  front of the mirror, decodes each frame itself, keeps a commit's own
-  blocks as the proof of what that commit wrote, builds a throwaway
-  copy of a fetched repo only to ask it for proofs, and then verifies
-  each proof again because none of that went through the mirror. A
-  commit that writes many records is kept whole once for each of them,
-  because cutting one record's path out of it takes tree code FastATP
-  does not export. It works and the files are small for the commits
-  Geese's peers make, which write one record each, but the follower
-  checks everything twice and reaches around the type that had the
-  answer. Written up as FastATP todo 0180.
+- **A second cost, and it is Geese's own.** A record is archived
+  before it is shown: the archive stands in front of the copy and
+  hands a frame on only when what it proves is on disk. So it keeps a
+  commit's own blocks as the proof of what that commit wrote, a commit
+  that writes many records is kept whole once for each of them, and
+  each proof is checked by the archive and again by the copy. The
+  files are small for the commits Geese's peers make, which write one
+  record each. A whole repo that is fetched is different: there the
+  proofs are cut by FastATP's mirror from what it just verified (see
+  "Closed by FastATP").
 - **What it says.** The pitch is chain of custody, and a repo alone does
   not keep one over time. FastATP gives the proof, and the application
   does the keeping. Having built it, the split looks right: what to
   keep and for how long is the user's choice, and a proof is all the
-  keeper needs. What is missing is a way for a follower to be handed
-  the proof of what it just verified.
+  keeper needs.
 
 ### 5. A repo for every audience
 
@@ -727,30 +723,31 @@ that was designed and never written.
   FastATP: a schema language that could say all of this would no longer
   be atproto's.
 
-### 11. The follower FastATP ships cannot see a deletion
+### 11. Geese follows with a loop of its own
 
 **Built** (`geese::watch`).
 
-- **What.** FastATP's `PeerApp` follows a repo and hands each new or
-  changed record to a handler. It does not report deletions, and it
-  gives the application no way to ask what the repo holds now. Geese
-  decides from what is present (rules in force, approvals not
-  withdrawn), so it does not use `PeerApp` to follow. It runs FastATP's
-  lower-level `RepoMirror` in a loop of its own.
-- **Whose limit.** FastATP's, in its high-level interface only. The
-  layer below has everything needed.
-- **Cost.** About 150 lines that re-make what `PeerApp` already does
-  inside: reconnect, recover from a gap, save the place. And Geese does
-  without the rest of `PeerApp` (handlers, calls, private channels),
-  because using it for some repos and a second follower for others would
-  mean two of everything.
-- **What it says.** FastATP's own tenet is that absence is revocation,
-  and its friendliest interface cannot observe an absence. An
-  application built on handlers alone would keep honouring a record
-  after its owner deleted it. Two small additions would close it without
-  changing the philosophy: a handler for deletions, and read access to
-  the verified copy a follow already keeps. To be raised with FastATP;
-  no public issue is open yet.
+- **What.** Geese decides from what a repo holds now (rules in force,
+  approvals not withdrawn), so a deletion matters as much as a record.
+  It does not follow with FastATP's `PeerApp`. It runs FastATP's
+  `RepoMirror`, the layer below, in a loop of its own.
+- **Whose limit.** Nobody's now. When this was written `PeerApp` could
+  not show a deletion or the copy it kept, and that was FastATP's. In
+  0.5.2 a `PeerApp` hands out the verified copy it keeps and the health
+  of its link, so an application on handlers can see an absence. Geese
+  stays on its loop by choice, for three things it does that a
+  `PeerApp` follow leaves to the builder: it wakes whoever waits when a
+  record goes, not only when one comes; it keeps the copy on disk for a
+  restart with the owner out of reach; and it never ends, where a
+  follow that ends has to be started again by the application.
+- **Cost.** About 150 lines around `RepoMirror`: recover from a gap,
+  save the place, say what is wrong. And Geese does without the rest of
+  `PeerApp` (handlers, calls, private channels).
+- **What it says.** This is composition, and FastATP's layers allowed
+  it without a fight: the mirror verifies, orders and refuses, the
+  source reconnects and reports its health, and the loop between them
+  is the application's to write when the friendlier interface is not
+  the shape it needs.
 
 ### 14. Geese speaks MCP with a client of its own
 
@@ -779,43 +776,6 @@ that was designed and never written.
   hop where a signed record's contents come from a protocol with no
   signatures: whoever sits there decides what "what the server said"
   means, and Geese's answer is "all of it".
-
-### 15. A copy on disk is saved by fetching the whole repo again
-
-**Built** (`Watch::start_frozen`). FastATP todo 0179. No peer in the
-cast keeps a frozen copy since the rules stopped leaving the user's
-peer; the finding stands for any watch that does.
-
-- **What.** A service peer follows the user's rules in two ways at
-  once. A mirror follows the stream, so an edit is seen at once, and
-  it is what decisions read. A frozen repo on disk keeps the copy
-  across a restart. After every change that arrives by the stream,
-  Geese fetches the user's whole repo again, only to have bytes it can
-  save.
-- **Whose limit.** FastATP's, between Geese's own peers. The mirror
-  verifies each commit and holds the present state, in memory only: it
-  has no storage of its own and cannot hand back what it holds. The
-  frozen repo is durable and takes only a whole repo, never the one
-  commit that just arrived. Each is half of "a verified copy on my
-  disk, kept current". They meet in one direction: at a restart Geese
-  loads the frozen repo into the mirror. In the other, a change the
-  mirror has verified reaches the disk only by asking for the whole
-  repo again.
-- **Cost.** One full fetch and a new subscription for every commit the
-  user makes. For rules edited by a person that is nothing. It would be
-  for a repo that changes often, so a watch keeps a copy only where it
-  is asked to, and the calls are followed in memory. The
-  two saves also leave a gap: the place the watch has reached can be
-  newer than the copy on disk. Geese closes it on the safe side. A
-  watch that finds its copy older than its place holds nothing until
-  it reaches the user's peer, and a service peer that holds nothing
-  runs nothing.
-- **What it says.** FastATP already has the hard parts and the right
-  idea: a host with no pen, a consumer that verifies. What is missing
-  is a follower that is durable. A frozen repo that could apply a
-  verified commit, or a mirror that could be given storage, would
-  remove this workaround and the gap with it, and neither bends a
-  tenet.
 
 ### 16. A call that may have run
 
@@ -1098,6 +1058,16 @@ for it is deleted. This is the loop Geese exists to run.
   derive now takes a format for the items and `fastatp::syntax` is
   public. Geese had stopped keeping such a list by then, so no code of
   its own changed.
+- **Workaround 4, in part (0.5.2).** A follower's mirror had verified
+  everything a proof needs and could not cut one. For a fetched repo
+  the archive built a second, throwaway copy only to ask it for proofs.
+  The mirror now cuts them, and the throwaway copy is deleted. The
+  archive also reads a frame with FastATP's decoder, now public, and
+  not one of its own.
+- **Workaround 11, in part (0.5.2).** `PeerApp` could not show a
+  deletion or the copy it kept. It now hands out both the copy and the
+  health of its link. Geese keeps its own loop, for reasons that are
+  its own (see 11).
 - **Workaround 12 (0.5.2).** A source that had lost its producer said
   so only in a log line, so a dead link looked like a quiet repo. Geese
   fetched the producer's whole repo again whenever nothing had come for
@@ -1109,6 +1079,14 @@ for it is deleted. This is the loop Geese exists to run.
   without a certificate store, even for plain HTTP in a tunnel, so
   every image carried one. The image that only reads peers through a
   tunnel now has none, and `tests/tunnel/run.sh` passes with it.
+- **Workaround 15 (0.5.2).** A mirror could not hand back what it
+  held, so a watch that kept a copy on disk fetched the owner's whole
+  repo again after every commit, only to have bytes to save, and its
+  place could be newer than its copy. The mirror now writes out what it
+  holds. The copy is saved from that, before the place is, and the
+  second fetch is gone. The place is older than the copy now only when
+  the disk refuses a save, and then the watch still holds nothing
+  sooner than an older copy.
 - **Workaround 22 (0.5.2).** The source could only dial an address
   through the operating system, so to read through a tunnel run in the
   process Geese listened on a loopback port and carried each connection
