@@ -748,13 +748,18 @@ fn the_config_is_the_one_named_or_the_apps_own_and_never_one_lying_about() {
 async fn a_peer_nothing_is_added_to_opens_on_an_empty_window_and_is_asked_nothing() {
     let folder = tempfile::tempdir().unwrap();
     let config = folder.path().join("me.toml");
-    let mine = alone(folder.path());
-    let (mine, _) = mine.split_once("[peers]").unwrap();
-    let door = format!(
-        "[dashboard]\nlisten = \"127.0.0.1:0\"\narchive = {:?}\n",
-        folder.path().join("archive")
+    // the first time, the app writes a peer that names nobody; after
+    // that the file is the user's, and is left as it is
+    crate::first(&config, &folder.path().join("kept")).unwrap();
+    let written = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{written}# mine\n")).unwrap();
+    crate::first(&config, folder.path()).unwrap();
+    assert!(
+        std::fs::read_to_string(&config)
+            .unwrap()
+            .ends_with("# mine\n")
     );
-    std::fs::write(&config, format!("{mine}{door}")).unwrap();
+    assert!(crate::first(&config.join("under"), folder.path()).is_err());
     let (shown, mut showing) = mpsc::unbounded_channel();
     let show: Show = Arc::new(move |said| drop(shown.send(said)));
     let (tell, told) = mpsc::unbounded_channel();
@@ -771,6 +776,7 @@ async fn a_peer_nothing_is_added_to_opens_on_an_empty_window_and_is_asked_nothin
         unreachable!()
     };
     assert_eq!(why, geese::dashboard::NO_MODEL);
+    assert!(folder.path().join("kept/state").is_dir());
 
     let (window, _told) = window(phase);
     assert!(window.find("no-model").is_some());

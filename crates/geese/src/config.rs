@@ -371,7 +371,10 @@ impl Config {
             ("port", file.tunnel.port),
             ("serve_port", file.tunnel.serve_port),
         ] {
-            if port == 0 {
+            // a peer with no endpoint tells nobody the port it listens
+            // on: it sends first, so any free one does
+            let told = key == "serve_port" || file.tunnel.endpoint.is_some();
+            if port == 0 && told {
                 return Err(says(format!(
                     "gives [tunnel] {key} as 0: other peers are told this port, so it is one \
                      the operator chose"
