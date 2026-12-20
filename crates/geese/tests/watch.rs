@@ -236,12 +236,9 @@ async fn a_reader_evicted_stops_seeing_and_keeps_what_it_verified() {
 }
 
 #[tokio::test]
-async fn known_gap_a_stream_open_at_eviction_runs_on_while_the_tunnel_stands() {
-    // FastATP's doorman checks a reader when a stream opens and not
-    // again. What ends an evicted reader's stream is its tunnel going,
-    // and a tunnel stays while any other desk here admits the same key.
-    // FINDINGS.md, workaround 10. When this test fails, FastATP has
-    // closed the gap and the workaround's text can go.
+async fn a_stream_open_at_eviction_ends_though_the_tunnel_stands() {
+    // the reader's tunnel stays, for the other desk that still admits
+    // its key: what ends the stream is the record that is gone
     let folder = tempfile::tempdir().unwrap();
     let (host, desk, reader) = producer(folder.path()).await;
     host.desk("other").await.unwrap();
@@ -253,7 +250,8 @@ async fn known_gap_a_stream_open_at_eviction_runs_on_while_the_tunnel_stands() {
     host.evict("notes", &reader.did).await.unwrap();
     note(&desk, "a", "written after eviction").await;
 
-    holds(&watch, &["a=written after eviction"]).await;
+    troubled(&watch, "404").await;
+    assert!(notes(&watch).await.is_empty());
 }
 
 #[tokio::test]

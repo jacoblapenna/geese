@@ -248,15 +248,15 @@ async fn reconcile_makes_the_interface_say_what_the_records_say() {
 }
 
 #[tokio::test]
-async fn the_front_repo_is_read_by_anyone_who_can_reach_the_host() {
-    // This is FastATP's, and why nothing private is kept in a front repo:
-    // a server's first repo is public to whoever reaches the server.
+async fn the_front_repo_is_read_by_nobody() {
+    // It is the peer's name and holds nothing: reaching the host is not
+    // being admitted to anything.
     let folder = tempfile::tempdir().unwrap();
     let (host, _) = host(folder.path()).await;
 
     let stranger = reader();
 
-    assert_eq!(reads(&host, &stranger.wg_public_key, host.did()).await, 200);
+    assert_eq!(reads(&host, &stranger.wg_public_key, host.did()).await, 404);
 }
 
 #[tokio::test]

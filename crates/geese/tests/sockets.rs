@@ -2,8 +2,7 @@
 //!
 //! Loopback stands in for the tunnel's address, which shows two things:
 //! the serving and reading code works over TCP and a WebSocket, and a
-//! caller that did not come through a tunnel reads the front repo and
-//! nothing else.
+//! caller that did not come through a tunnel reads nothing a peer keeps.
 
 #![allow(
     clippy::unwrap_used,
@@ -18,7 +17,9 @@ use std::time::Duration;
 use fastatp::authz::{MemoryWireGuard, WireGuardInterface};
 use fastatp::crypto::{SIGNING_ALGORITHM, Signer};
 use fastatp::dagcbor::Value;
-use fastatp::server::RepoHandle;
+use fastatp::repo::Repo;
+use fastatp::server::{Hosting, RepoHandle};
+use fastatp::storage::Storage;
 use geese::host::{Host, Reader};
 use geese::serve::{ServeError, serve};
 use geese::tunnel;
@@ -78,29 +79,40 @@ fn current(following: &Following) -> bool {
     following.held.is_some() && following.trouble.is_none()
 }
 
+/// A repo of the test's own that anyone who reaches the host may read.
+/// Loopback names no caller, so nothing a peer keeps is read over it.
+async fn open_to_all(host: &Host) -> RepoHandle {
+    let signer = Signer::generate(SIGNING_ALGORITHM);
+    let did = signer.did_key();
+    let repo = Repo::create(&did, signer, Storage::memory()).await;
+    let open = host.server().register(repo.unwrap(), Hosting::public());
+    open.await.unwrap()
+}
+
 #[tokio::test]
 async fn a_repo_is_read_over_a_socket_as_it_changes() {
     let state = tempfile::tempdir().unwrap();
     let host = Host::open(state.path(), Arc::new(MemoryWireGuard::new()))
         .await
         .unwrap();
-    note(&host.front(), "a", "there before").await;
+    let repo = open_to_all(&host).await;
+    note(&repo, "a", "there before").await;
     let serving = serve(&host, loopback()).await.unwrap();
     assert_ne!(serving.at().port(), 0);
 
-    let source = tunnel::source(serving.at(), host.did());
-    let watch = Watch::start(host.did(), source, None, pace()).unwrap();
+    let source = tunnel::source(serving.at(), repo.did());
+    let watch = Watch::start(repo.did(), source, None, pace()).unwrap();
 
     until(&watch, "caught up", |following, held| {
         current(following) && held == ["a=there before"]
     })
     .await;
-    note(&host.front(), "b", "written after").await;
+    note(&repo, "b", "written after").await;
     until(&watch, "saw the new record", |following, held| {
         current(following) && held == ["a=there before", "b=written after"]
     })
     .await;
-    host.front().delete_record(NOTE, "a").await.unwrap();
+    repo.delete_record(NOTE, "a").await.unwrap();
     until(&watch, "saw the deletion", |following, held| {
         current(following) && held == ["b=written after"]
     })
@@ -143,10 +155,11 @@ async fn a_peer_that_stops_serving_is_trouble_until_it_serves_again() {
     let host = Host::open(state.path(), Arc::new(MemoryWireGuard::new()))
         .await
         .unwrap();
-    note(&host.front(), "a", "seen").await;
+    let repo = open_to_all(&host).await;
+    note(&repo, "a", "seen").await;
     let serving = serve(&host, loopback()).await.unwrap();
     let at = serving.at();
-    let watch = Watch::start(host.did(), tunnel::source(at, host.did()), None, pace()).unwrap();
+    let watch = Watch::start(repo.did(), tunnel::source(at, repo.did()), None, pace()).unwrap();
     until(&watch, "caught up", |following, held| {
         current(following) && held == ["a=seen"]
     })
@@ -159,7 +172,7 @@ async fn a_peer_that_stops_serving_is_trouble_until_it_serves_again() {
     })
     .await;
 
-    note(&host.front(), "b", "written while away").await;
+    note(&repo, "b", "written while away").await;
     let _serving = serve(&host, at).await.unwrap();
     until(&watch, "came back", |following, held| {
         current(following) && held == ["a=seen", "b=written while away"]
