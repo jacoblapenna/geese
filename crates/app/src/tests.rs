@@ -31,13 +31,25 @@ fn window(phase: Phase) -> (Runtime<State>, UnboundedReceiver<Tell>) {
         system_dark: true,
         scale: 1.0,
     };
+    // the size the app opens at: what is below the fold is scrolled to
     let mut window = Runtime::new(state, view, (520.0, 720.0), env);
+    window.set_wheel_glide(false);
     window.frame(0.0);
     (window, told)
 }
 
 fn press(window: &mut Runtime<State>, key: &str) {
-    let (x, y) = window.find(key).unwrap_or_else(|| panic!("no {key}"));
+    let at = |window: &Runtime<State>| window.find(key).unwrap_or_else(|| panic!("no {key}"));
+    for _ in 0..8 {
+        let (_, y) = at(window);
+        if (0.0..700.0).contains(&y) {
+            break;
+        }
+        window.wheel(260.0, 400.0, 400.0 - y);
+        window.frame(1.0 / 60.0);
+    }
+    let (x, y) = at(window);
+    assert!((0.0..720.0).contains(&y), "{key} cannot be scrolled to");
     window.pointer_down(x, y);
     window.pointer_up(x, y);
     window.frame(1.0 / 60.0);
@@ -161,6 +173,19 @@ fn what_a_service_may_do_is_said_tool_by_tool_and_a_call_is_walked_back() {
         mode: "allow".to_owned(),
     };
     assert_eq!(told.try_recv().unwrap(), rule);
+
+    // what its server needs is typed on its own page, opened from here
+    assert!(window.find("needs-clock").is_some());
+    press(&mut window, "login-clock");
+    assert_eq!(window.take_url_requests(), ["http://127.0.0.1:8102/"]);
+    let mut quiet = model::sample();
+    if let Phase::Running(look) = &mut quiet {
+        look.services[0].status = None;
+    }
+    window.state.show(Shown::Phase(quiet));
+    window.invalidate();
+    window.frame(1.0 / 60.0);
+    assert!(window.find("login-clock").is_none() && window.find("needs-clock").is_none());
 
     press(&mut window, "tab-asks");
     let (call, walk) = model::sample_walk();
@@ -903,7 +928,8 @@ async fn the_app_runs_against_peers_in_containers() {
 
     // a service is added: a real server from PyPI, looked up in a
     // registry stood up here, started by the app in a container
-    let at = registry("mcp-server-time", "2026.12.18", &[]).await;
+    // the registry says it reads a credential, so one has to be typed
+    let at = registry("mcp-server-time", "2026.12.18", &["TIME_TOKEN"]).await;
     let settings = format!(
         "registry = {at:?}\n\n[images]\nnode = \"geese-standin:node\"\n\
          python = \"geese-standin:python\"\n"
@@ -930,6 +956,23 @@ async fn the_app_runs_against_peers_in_containers() {
             .find(|seen| seen.name == "apptest-time")
             .cloned()
     };
+    // it offers nothing until what its server needs is typed, on its own
+    // page: the window says so and links there, and a browser does it
+    let status = |look: &Look| time(look).and_then(|seen| seen.status);
+    let waits = |look: &Look| {
+        let needs = status(look).and_then(|status| status.needs);
+        needs.is_some_and(|needs| needs.contains("TIME_TOKEN"))
+    };
+    let seen = look(&mut showing, "the service to wait", &waits).await;
+    assert!(time(&seen).unwrap().tools.is_empty());
+    let waiting = status(&seen).unwrap();
+    let page = waiting.login.unwrap();
+    let typed = reqwest::Client::new()
+        .post(format!("{page}keep"))
+        .header("origin", page.trim_end_matches('/'))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body("name=TIME_TOKEN&value=typed-on-its-own-page");
+    assert!(typed.send().await.unwrap().status().is_success());
     let offered = |look: &Look| time(look).is_some_and(|seen| !seen.tools.is_empty());
     let seen = look(&mut showing, "the added service's tools", &offered).await;
     assert!(

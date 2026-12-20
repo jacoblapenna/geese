@@ -398,6 +398,23 @@ fn ruled(service: &Service, t: &Theme, dark: bool) -> El {
     if service.tools.is_empty() {
         shown = shown.child(small("It offers no tools yet.", t));
     }
+    let status = service.status.as_ref();
+    if let Some(needs) = status.and_then(|status| status.needs.as_ref()) {
+        // the service's own words: it may wait on its server, not the user
+        let waits = format!("Not ready: {needs}");
+        shown = shown.child(note(&waits, t.text).key(format!("needs-{name}")));
+    }
+    // what a service's server needs is typed on that service's own page,
+    // in the container that keeps it, and never in this window
+    if let Some(login) = status.and_then(|status| status.login.as_ref()) {
+        let open = button(
+            format!("login-{name}"),
+            "Open its own page",
+            t.control_off,
+            t,
+        );
+        shown = shown.child(row().child(open.href(login.clone())));
+    }
     // a tool is keyed by its place: its name is the service's to choose
     for (place, tool) in service.tools.iter().enumerate() {
         let mode = |mode: &'static str, label: &str| {
