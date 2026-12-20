@@ -444,12 +444,12 @@ async fn a_frozen_copy_is_held_again_with_the_producer_out_of_reach() {
     frozen_as(&kept, &desk).await;
     let before = faults.fetches.load(Ordering::SeqCst);
 
-    // a change that comes down the stream is saved too, from the whole
-    // repo
+    // a change that comes down the stream is saved too, from what the
+    // watch holds: the producer is not asked again
     note(&desk, "b", "came later").await;
     holds(&watch, &["a=there at the start", "b=came later"]).await;
     frozen_as(&kept, &desk).await;
-    assert!(faults.fetches.load(Ordering::SeqCst) > before);
+    assert_eq!(faults.fetches.load(Ordering::SeqCst), before);
     drop(watch);
 
     // started again, and the producer answers nothing

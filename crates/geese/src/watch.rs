@@ -194,13 +194,12 @@ impl Watch {
     /// nothing older. The folder is made if it is missing, for its owner
     /// alone.
     ///
-    /// The copy on disk is saved from the producer's whole repo, so
-    /// every change that arrives is followed by a fetch of it. That
-    /// suits a repo that changes at a person's pace, such as the rules a
-    /// user keeps for a service. What the watch holds is always the
-    /// newest state it verified; the copy on disk is at most one fetch
-    /// behind, and a watch started again in that gap holds nothing until
-    /// it reaches the producer, never the older copy.
+    /// Every change that arrives is saved to disk from what the watch
+    /// itself verified and holds, with nothing asked of the producer
+    /// again, and before the place is: a watch started again never
+    /// finds a place newer than its copy. Each save writes the whole
+    /// repo out, which suits a repo that changes at a person's pace,
+    /// such as the rules a user keeps for a service.
     ///
     /// # Errors
     ///
@@ -300,8 +299,6 @@ impl Drop for Watch {
 
 /// How a stream ended.
 enum Ended {
-    /// A change came, and the copy on disk is saved from the whole repo.
-    Changed,
     /// Something went wrong after frames were taken in.
     Progressed(String),
     /// Something went wrong and nothing was taken in.
@@ -360,8 +357,6 @@ impl Run {
                 Err(why) => Ended::Failed(why),
             };
             match ended {
-                // nothing is wrong: the copy on disk is saved
-                Ended::Changed => wait = pace.first,
                 Ended::Progressed(why) => {
                     self.tell(Some(why)).await;
                     wait = pace.first;
@@ -468,10 +463,19 @@ impl Run {
                 mirror.rev() != before.as_deref()
             };
             frames += 1;
-            self.tell(None).await;
             if changed && self.copy.is_some() {
-                return Ended::Changed;
+                // bound first: the copy is not held to be read while the
+                // save waits to write to it
+                let whole = self.mirror.read().await.export_car();
+                match whole {
+                    Ok(Some(car)) => self.freeze(&car).await,
+                    Ok(None) => {}
+                    Err(error) => {
+                        self.uncopied = Some(format!("the copy could not be saved: {error}"));
+                    }
+                }
             }
+            self.tell(None).await;
         }
     }
 
@@ -508,8 +512,8 @@ impl Run {
         self.tell(None).await;
     }
 
-    /// Save the state just verified, given as the producer's whole repo,
-    /// as the copy on disk.
+    /// Save the state just verified, given as the whole repo, as the
+    /// copy on disk.
     async fn freeze(&mut self, car: &[u8]) {
         let Some(copy) = self.copy.as_mut() else {
             return;
