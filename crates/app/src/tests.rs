@@ -521,6 +521,144 @@ async fn a_service_is_found_shown_and_started_and_the_peer_comes_back_naming_it(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_model_is_typed_and_started_and_the_peer_comes_back_naming_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let config = folder.path().join("me.toml");
+    crate::first(&config, &folder.path().join("kept")).unwrap();
+    let app = folder.path().join("app.toml");
+    std::fs::write(&app, format!("registry = \"\"\n{SETTINGS}")).unwrap();
+    let (ran, run) = docker();
+    let (shown, mut showing) = mpsc::unbounded_channel();
+    let show: Show = Arc::new(move |said| drop(shown.send(said)));
+    let (tell, told) = mpsc::unbounded_channel();
+    work::start_with(Ok(config.clone()), show, told, run, Duration::ZERO);
+    let running = |said: &Shown| matches!(said, Shown::Phase(Phase::Running(_)));
+    until(&mut showing, "the peer", &running).await;
+
+    let think = |called: &str, patience: &str| Tell::Think {
+        called: called.to_owned(),
+        endpoint: "http://host.docker.internal:8000/v1".to_owned(),
+        model: "small".to_owned(),
+        patience: patience.to_owned(),
+    };
+    let refused = |said: &Shown| matches!(said, Shown::Refused(..));
+    let mut why = async |tell_it: Tell| {
+        tell.send(tell_it).unwrap();
+        match until(&mut showing, "a refusal", &refused).await {
+            Shown::Refused(_, why) => why,
+            _ => unreachable!(),
+        }
+    };
+    // what cannot be a peer is said, and nothing is started for it
+    assert!(
+        why(think("thinker", "soon"))
+            .await
+            .contains("number of seconds")
+    );
+    assert!(
+        why(think("thinker", "300"))
+            .await
+            .contains("[images] model")
+    );
+    std::fs::write(
+        &app,
+        format!("registry = \"\"\n{SETTINGS}model = \"example/standin\"\n"),
+    )
+    .unwrap();
+    assert!(why(think("My Model", "300")).await.contains("not a name"));
+    assert!(
+        why(think("thinker", "0"))
+            .await
+            .contains("number of seconds")
+    );
+    let unnamed = Tell::Think {
+        called: "thinker".to_owned(),
+        endpoint: String::new(),
+        model: String::new(),
+        patience: "300".to_owned(),
+    };
+    assert!(why(unnamed).await.contains("where the model's API is"));
+    assert!(ran.lock().unwrap().ran.is_empty());
+
+    tell.send(think("thinker", "300")).unwrap();
+    let named = |said: &Shown| matches!(said, Shown::Phase(Phase::Connecting { .. }));
+    let Shown::Phase(Phase::Connecting { seats, .. }) =
+        until(&mut showing, "the peer to come back", &named).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (seats[0].name.as_str(), seats[0].role),
+        ("thinker", "model")
+    );
+    // its container is a service's, but for the image and a name for
+    // this machine, where the model's API may be
+    let started = ran.lock().unwrap().ran.last().unwrap().join(" ");
+    assert!(
+        started.contains("--cap-drop ALL --cap-add NET_ADMIN"),
+        "{started}"
+    );
+    assert!(
+        started.ends_with("--add-host host.docker.internal:host-gateway example/standin"),
+        "{started}"
+    );
+    let written = std::fs::read_to_string(folder.path().join("services/thinker.toml")).unwrap();
+    let Config {
+        role: geese::config::Role::Model { model, .. },
+        ..
+    } = Config::parse(&written).unwrap()
+    else {
+        panic!("{written}")
+    };
+    assert!(format!("{model:?}").contains("small"), "{model:?}");
+    // one model is used for now: a second is said, not picked between
+    std::fs::write(folder.path().join("services/other.toml"), written).unwrap();
+    let said = add::merged(&config).unwrap_err();
+    assert!(
+        said.contains("more than one model") && said.contains("other, thinker"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_model_is_added_from_the_window_once() {
+    let (mut window, mut told) = window(Phase::Running(Look::default()));
+    for (key, typed) in [
+        ("model-called", " thinker "),
+        ("model-endpoint", "http://host.docker.internal:8000/v1"),
+        ("model-name", "small"),
+        ("model-patience", "300"),
+    ] {
+        press(&mut window, key);
+        window.ime(Ime::Commit(typed.into()));
+        window.frame(1.0 / 60.0);
+    }
+    press(&mut window, "model-add");
+    let Tell::Think {
+        called, patience, ..
+    } = told.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!((called.as_str(), patience.as_str()), ("thinker", "300"));
+    // one press starts one container, and a refusal gives the form back
+    assert!(window.find("model-adding").is_some() && window.find("model-add").is_none());
+    let refused = Tell::Think {
+        called,
+        endpoint: String::new(),
+        model: String::new(),
+        patience,
+    };
+    window
+        .state
+        .show(Shown::Refused(refused, "no such image".to_owned()));
+    window.invalidate();
+    window.frame(1.0 / 60.0);
+    assert_eq!(window.state.thinking.name.text, "small");
+    assert!(window.find("model-add").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_service_whose_page_never_answers_is_taken_away_again() {
     let folder = tempfile::tempdir().unwrap();
     let config = folder.path().join("me.toml");
@@ -593,7 +731,14 @@ fn a_service_that_cannot_be_started_leaves_nothing_behind() {
         environment: [("ZONE".to_owned(), "a \"quoted\" value".to_owned())].into(),
         typed: Vec::new(),
     };
-    let planned = add::planned(&config, &settings, &found, "clock", (18200, 18201)).unwrap();
+    let planned = add::planned(
+        &config,
+        &settings,
+        add::What::Service(&found),
+        "clock",
+        (18200, 18201),
+    )
+    .unwrap();
     assert!(planned.start[1].last().unwrap() == "example/standin:node");
     // something of that name is in Docker already, and is not this
     // service's: nothing is made, and nothing is taken away
@@ -648,7 +793,14 @@ fn a_service_that_cannot_be_started_leaves_nothing_behind() {
     std::fs::remove_file(folder_of).unwrap();
     std::fs::rename(folder.path().join("aside"), folder_of).unwrap();
     // nor is one the user's own file names already
-    let model = add::planned(&config, &settings, &found, "model", (18202, 18203)).unwrap();
+    let model = add::planned(
+        &config,
+        &settings,
+        add::What::Service(&found),
+        "model",
+        (18202, 18203),
+    )
+    .unwrap();
     let said = add::add(&config, &model, &run).unwrap_err();
     assert!(said.contains("twice"), "{said}");
     assert!(!model.file.exists());
@@ -855,6 +1007,54 @@ async fn look(
         Shown::Phase(Phase::Running(look)) => look,
         _ => unreachable!(),
     }
+}
+
+/// The app from its first start: nothing is there but Docker and a
+/// model's API on this machine. Run by `tests/app/run.sh`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "starts a container: see tests/app/run.sh"]
+async fn a_model_added_to_a_new_peer_answers_in_containers() {
+    let folder = tempfile::tempdir().unwrap();
+    let config = folder.path().join("me.toml");
+    crate::first(&config, &folder.path().join("kept")).unwrap();
+    let settings = "registry = \"\"\n\n[images]\nnode = \"\"\npython = \"\"\n\
+                    model = \"geese-standin:model\"\n";
+    std::fs::write(folder.path().join("app.toml"), settings).unwrap();
+    // a model's API, where a container reaches this machine
+    let said = serde_json::json!({
+        "model": "small",
+        "choices": [{ "message": { "role": "assistant", "content": "honk" } }],
+    });
+    let answer = move || async move { said.to_string() };
+    let routes = axum::Router::new().route("/v1/chat/completions", axum::routing::post(answer));
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, routes).await });
+
+    let (shown, mut showing) = mpsc::unbounded_channel();
+    let show: Show = Arc::new(move |said| drop(shown.send(said)));
+    let (tell, told) = mpsc::unbounded_channel();
+    work::start(Ok(config), show, told);
+    look(&mut showing, "the empty peer", &|look| look.model.is_none()).await;
+    tell.send(Tell::Think {
+        called: "apptest-model".to_owned(),
+        endpoint: format!("http://host.docker.internal:{port}/v1"),
+        model: "small".to_owned(),
+        patience: "30".to_owned(),
+    })
+    .unwrap();
+    let named = |said: &Shown| matches!(said, Shown::Phase(Phase::Connecting { .. }));
+    let Shown::Phase(Phase::Connecting { door, .. }) =
+        until(&mut showing, "the peer to come back", &named).await
+    else {
+        unreachable!()
+    };
+    connect(&door, "apptest-model").await;
+    look(&mut showing, "the model", &|look| look.model.is_some()).await;
+    tell.send(Tell::Ask("hello".to_owned())).unwrap();
+    let answered =
+        |look: &Look| look.asks.first().and_then(|ask| ask.answer.as_deref()) == Some("honk");
+    look(&mut showing, "the answer", &answered).await;
 }
 
 /// The app's peer on this machine, with a model peer and a service peer

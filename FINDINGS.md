@@ -689,6 +689,14 @@ that was designed and never written.
   could run. A web page could not have done this, which is why the
   design first put it in a terminal; an app that is the user's own
   process can.
+- **A model is the same case.** A model behind an API has no peer
+  either, so "Add a model" runs a model peer in a container the same
+  way, with one more thing given to it: Docker's name for this machine,
+  since a self-hosted model's API is usually on it. A user's peer now
+  starts with no model at all, reads and rules its services, and
+  refuses every ask until one is added. A model whose maker ran a peer
+  would be connected by the handshake alone, and one with its weights
+  beside a real peer would be a process and not a container.
 - **What it says.** Nothing about FastATP. It does say what the stand-in
   is for: the day a service runs a peer of its own, this whole entry is
   deleted and nothing else changes.

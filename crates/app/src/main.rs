@@ -110,6 +110,9 @@ fn main() {
     let scenes: &[Scene] = &[
         ("connecting", connecting),
         ("running", |state| state.phase = model::sample()),
+        ("empty", |state| {
+            state.phase = Phase::Running(model::Look::default());
+        }),
         ("services", |state| {
             state.phase = model::sample();
             state.services = true;

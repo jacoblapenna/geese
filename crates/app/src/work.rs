@@ -24,7 +24,7 @@ use geese::userspace::Userspace;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::add::{self, Run, Settings};
+use crate::add::{self, Run, Settings, Thinks, What};
 use crate::model::{Look, Named, Offer, Phase, Seat, Step, Walk};
 
 /// What the window is told.
@@ -69,6 +69,17 @@ pub enum Tell {
     Find(String),
     /// Said to add the server last found, under this name.
     Add(String),
+    /// Said to add a model, as typed.
+    Think {
+        /// The user's name for it.
+        called: String,
+        /// Where its API is.
+        endpoint: String,
+        /// The model's name there.
+        model: String,
+        /// How many seconds one answer is waited for.
+        patience: String,
+    },
 }
 
 /// How the window is told.
@@ -151,6 +162,29 @@ impl Adder {
         match tell {
             Tell::Find(name) => Some(self.find(name).await.map(|o| Told::Show(Shown::Found(o)))),
             Tell::Add(called) => Some(self.add(called).await.map(|()| Told::Again)),
+            Tell::Think {
+                called,
+                endpoint,
+                model,
+                patience,
+            } => {
+                let thinks = patience.trim().parse().map(|patience| Thinks {
+                    endpoint: endpoint.clone(),
+                    model: model.clone(),
+                    patience,
+                });
+                // said now, and not by a container that would not start
+                let Some(thinks) = thinks.ok().filter(|thinks| thinks.patience > 0) else {
+                    let why = "how long one answer is waited for is a number of seconds";
+                    return Some(Err(why.to_owned()));
+                };
+                if endpoint.is_empty() || model.is_empty() {
+                    let why = "say where the model's API is, and the model's name there";
+                    return Some(Err(why.to_owned()));
+                }
+                let started = self.start(called, What::Model(&thinks)).await;
+                Some(started.map(|()| Told::Again))
+            }
             _ => None,
         }
     }
@@ -182,7 +216,16 @@ impl Adder {
     }
 
     async fn add(&mut self, called: &str) -> Result<(), String> {
-        let found = self.found.as_ref().ok_or("look a server up first")?;
+        let found = self.found.take().ok_or("look a server up first")?;
+        let started = self.start(called, What::Service(&found)).await;
+        // one that could not be started is still the one found
+        self.found = started.is_err().then_some(found);
+        started
+    }
+
+    /// Start a peer for `what` in a container of its own, and wait for
+    /// its page.
+    async fn start(&self, called: &str, what: What<'_>) -> Result<(), String> {
         let settings = Settings::read(&self.config)?;
         // two ports on this machine's loopback, picked by the system: the
         // service's page, and where its tunnel is sent to
@@ -194,7 +237,7 @@ impl Adder {
             (page, tunnel.local_addr().map_err(free)?.port())
             // both are let go of here: the container is given them next
         };
-        let planned = add::planned(&self.config, &settings, found, called, ports)?;
+        let planned = add::planned(&self.config, &settings, what, called, ports)?;
         let (config, run) = (self.config.clone(), self.run.clone());
         // starting a container is waited for, off the peer's own thread
         let starting = planned.clone();
@@ -211,7 +254,6 @@ impl Adder {
                 undone.await.map_err(|error| error.to_string())?
             ));
         }
-        self.found = None;
         Ok(())
     }
 }
@@ -419,7 +461,7 @@ async fn act(view: &Dashboard, tell: Tell) -> Result<Told, String> {
             signed.map(|_| Told::Nothing).map_err(|e| said(&e))
         }
         // adding a service is done before the peer is asked anything
-        Tell::Find(_) | Tell::Add(_) => Ok(Told::Nothing),
+        Tell::Find(_) | Tell::Add(_) | Tell::Think { .. } => Ok(Told::Nothing),
         Tell::Walk(call) => {
             let trace = view.user().trace(&named(call.clone())).await;
             let trace = trace.map_err(|e| said(&e))?;

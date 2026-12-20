@@ -29,9 +29,24 @@ pub struct State {
     offer: Option<Offer>,
     /// The user's own name for the service being added, being typed.
     pub called: TextEdit,
-    /// Whether a service is being started.
+    /// Whether a service or a model is being started.
     adding: bool,
+    /// A model to add, being typed.
+    pub thinking: Thinking,
     tell: UnboundedSender<Tell>,
+}
+
+/// What is typed of a model to add.
+#[derive(Default)]
+pub struct Thinking {
+    /// The user's own name for it.
+    pub called: TextEdit,
+    /// Where its API is.
+    pub endpoint: TextEdit,
+    /// The model's name there.
+    pub name: TextEdit,
+    /// How many seconds one answer is waited for.
+    pub patience: TextEdit,
 }
 
 impl State {
@@ -48,6 +63,7 @@ impl State {
             offer: None,
             called: TextEdit::new(""),
             adding: false,
+            thinking: Thinking::default(),
             tell,
         }
     }
@@ -67,6 +83,7 @@ impl State {
                     self.offer = None;
                     self.find = TextEdit::new("");
                     self.called = TextEdit::new("");
+                    self.thinking = Thinking::default();
                 }
                 self.phase = phase;
             }
@@ -78,7 +95,7 @@ impl State {
                     }
                     Tell::Ask(_) => {}
                     Tell::Decide { call, .. } => self.answered.retain(|named| named != &call),
-                    Tell::Add(_) => self.adding = false,
+                    Tell::Add(_) | Tell::Think { .. } => self.adding = false,
                     Tell::Rule { .. } | Tell::Walk(_) | Tell::Find(_) => {}
                 }
                 self.refused = Some(why);
@@ -134,6 +151,21 @@ impl State {
     fn add(&mut self) {
         let called = self.called.text.trim().to_owned();
         if !self.adding && !called.is_empty() && self.tell(Tell::Add(called)) {
+            self.adding = true;
+        }
+    }
+
+    /// Add the model typed. Once is enough: a container is being
+    /// started. What is left out is said by the peer, not guessed here.
+    fn think(&mut self) {
+        let typed = |edit: &TextEdit| edit.text.trim().to_owned();
+        let think = Tell::Think {
+            called: typed(&self.thinking.called),
+            endpoint: typed(&self.thinking.endpoint),
+            model: typed(&self.thinking.name),
+            patience: typed(&self.thinking.patience),
+        };
+        if !self.adding && self.tell(think) {
             self.adding = true;
         }
     }
@@ -320,6 +352,64 @@ fn adding(state: &State, t: &Theme, dark: bool) -> El {
     shown.child(row().w_full().gap(8.0).child(called).child(start))
 }
 
+/// Adding a model: say where it is and what it is called, and start a
+/// peer for it.
+fn thinking(state: &State, t: &Theme, dark: bool) -> El {
+    let why = "A model is behind an API today, and not yet a peer, so your Geese runs a peer \
+               for it in a container of its own. Its API is called from inside that \
+               container, where this machine is host.docker.internal and not 127.0.0.1.";
+    let mut shown = card("add-model".to_owned(), t)
+        .child(text("Add a model").font(type_::BODY).color(t.text))
+        .child(
+            note(
+                "No model is added yet. Nothing can be asked until one is.",
+                t.text,
+            )
+            .key("no-model"),
+        )
+        .child(small(why, t).w_full());
+    if state.adding {
+        return shown.child(small("Starting it.", t).key("model-adding"));
+    }
+    let line = |el: El| {
+        row()
+            .w_full()
+            .child(el.on_submit(|s: &mut State, _| s.think()))
+    };
+    let of = &state.thinking;
+    shown = shown
+        .child(line(
+            typed("model-called", "Your name for it", &of.called, t)
+                .on_edit(|s: &mut State| &mut s.thinking.called),
+        ))
+        .child(line(
+            typed(
+                "model-endpoint",
+                "Where its chat completions API is",
+                &of.endpoint,
+                t,
+            )
+            .on_edit(|s: &mut State| &mut s.thinking.endpoint),
+        ))
+        .child(line(
+            typed("model-name", "The model's name there", &of.name, t)
+                .on_edit(|s: &mut State| &mut s.thinking.name),
+        ))
+        .child(line(
+            typed(
+                "model-patience",
+                "Seconds to wait for one answer",
+                &of.patience,
+                t,
+            )
+            .on_edit(|s: &mut State| &mut s.thinking.patience),
+        ));
+    let start = button("model-add".to_owned(), "Start it", tok::accent(0, dark), t)
+        .h(40.0)
+        .on_press(State::think);
+    shown.child(row().child(start))
+}
+
 fn running(state: &State, look: &Look, t: &Theme, dark: bool) -> El {
     let field = text_input(&state.words, type_::BODY)
         .key("words")
@@ -380,8 +470,7 @@ fn running(state: &State, look: &Look, t: &Theme, dark: bool) -> El {
         list = list.child(adding(state, t, dark));
     } else {
         if look.model.is_none() {
-            let none = "No model is added yet. Nothing can be asked until one is.";
-            list = list.child(note(none, t.text).key("no-model"));
+            list = list.child(thinking(state, t, dark));
         } else if look.asks.is_empty() {
             list = list.child(note("Nothing asked yet.", t.text_secondary));
         }

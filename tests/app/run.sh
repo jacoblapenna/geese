@@ -5,6 +5,8 @@
 # page, say what a service may do, ask, approve the call, read the
 # answer, walk it back, block the tool, and add a service: a real MCP
 # server from PyPI, which the app starts in a container of its own.
+# Then the app from its first start, with nothing there: it adds a
+# model, whose API the test serves on this machine, and reads an answer.
 #
 #   tests/app/run.sh
 #
@@ -12,7 +14,7 @@
 # WireGuard (Linux 5.6 or later; `sudo modprobe wireguard` if it is not
 # loaded). The containers and their networks are removed at the end.
 # What stays on the machine is in Docker: the images built here
-# (geese-install-test, geese-standin:python) and the base images pulled.
+# (geese-install-test, geese-standin:python, geese-standin:model) and the base images pulled.
 set -eu
 cd "$(dirname "$0")"
 
@@ -32,6 +34,9 @@ gone() {
     docker rm --force --volumes geese-apptest-time >/dev/null 2>&1 || true
     docker network rm geese-apptest-time >/dev/null 2>&1 || true
     docker volume rm geese-apptest-time >/dev/null 2>&1 || true
+    docker rm --force --volumes geese-apptest-model >/dev/null 2>&1 || true
+    docker network rm geese-apptest-model >/dev/null 2>&1 || true
+    docker volume rm geese-apptest-model >/dev/null 2>&1 || true
 }
 trap finish EXIT
 
@@ -39,6 +44,8 @@ compose down --volumes --remove-orphans >/dev/null 2>&1 || true
 gone
 # the image the app starts an added service from
 docker build --quiet --target standin-python --tag geese-standin:python ../..
+# and the one it starts an added model's peer from
+docker build --quiet --target standin --tag geese-standin:model ../..
 compose up --build --detach
 
 # a page that takes a connection and says nothing is waited on for as

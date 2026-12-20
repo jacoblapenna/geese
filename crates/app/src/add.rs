@@ -19,8 +19,12 @@
 //! python = "geese-standin:python"
 //! ```
 //!
-//! Each service added is one file, `services/<name>.toml`: the config
-//! of its service peer, which its container reads. The user's own
+//! A model is added the same way, for the same reason: it is behind an
+//! API and has no peer of its own, so the app runs a model peer for it,
+//! from `[images] model`. One model is used for now.
+//!
+//! Each peer added is one file, `services/<name>.toml`: the config
+//! of its peer, which its container reads. The user's own
 //! config file is never written. When the app starts its peer it reads
 //! that file and names every added service beside the ones it names.
 
@@ -54,6 +58,28 @@ pub struct Images {
     pub node: String,
     /// For a server that is a package from PyPI.
     pub python: String,
+    /// For a model peer, which runs no server.
+    pub model: Option<String>,
+}
+
+/// A model behind an endpoint, as the user described it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Thinks {
+    /// Where its chat completions API is, as its container reaches it.
+    pub endpoint: String,
+    /// The model's name there.
+    pub model: String,
+    /// How long one answer is waited for, in seconds.
+    pub patience: u64,
+}
+
+/// What a peer is added for.
+#[derive(Debug, Clone, Copy)]
+pub enum What<'a> {
+    /// A server found in the registry.
+    Service(&'a Found),
+    /// A model behind an endpoint.
+    Model(&'a Thinks),
 }
 
 fn docker() -> String {
@@ -108,7 +134,7 @@ pub fn merged(config: &Path) -> Result<String, String> {
             .map_err(|error| format!("{} is not TOML: {}", path.display(), error.message()))
     };
     let mut whole = read(config)?;
-    let mut added = Vec::new();
+    let (mut added, mut models) = (Vec::new(), Vec::new());
     let folder = services(config);
     let unread = |error: std::io::Error| format!("{} cannot be read: {error}", folder.display());
     let entries = match std::fs::read_dir(&folder) {
@@ -122,7 +148,11 @@ pub fn merged(config: &Path) -> Result<String, String> {
         let path = entry.path();
         let name = path.file_stem().and_then(|name| name.to_str());
         if let (Some(name), Some("toml")) = (name, path.extension().and_then(|e| e.to_str())) {
-            let listen = read(&path)?
+            let peer = read(&path)?;
+            if peer.get("role").and_then(Value::as_str) == Some("model") {
+                models.push(name.to_owned());
+            }
+            let listen = peer
                 .get("page")
                 .and_then(|page| page.get("listen"))
                 .cloned();
@@ -149,8 +179,22 @@ pub fn merged(config: &Path) -> Result<String, String> {
         Some(Value::Array(named)) => named,
         _ => Vec::new(),
     };
+    // the one the user's own file names counts, and is not an added one
+    let own = peers.get("model").and_then(Value::as_str);
+    if models.len() + usize::from(own.is_some()) > 1 {
+        let mut all: Vec<&str> = models.iter().map(String::as_str).chain(own).collect();
+        all.sort_unstable();
+        return Err(format!(
+            "more than one model is added ({}): one is used for now",
+            all.join(", ")
+        ));
+    }
     for (name, page) in added {
-        named.push(Value::String(name.clone()));
+        if models.contains(&name) {
+            peers.insert("model".to_owned(), Value::String(name.clone()));
+        } else {
+            named.push(Value::String(name.clone()));
+        }
         pages.insert(name, Value::String(page));
     }
     peers.insert("services".to_owned(), Value::Array(named));
@@ -167,9 +211,20 @@ struct Written<'a> {
     state: &'static str,
     tunnel: Tunnel,
     page: Page,
-    server: Server<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server: Option<Server<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     login: Option<Login<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<Model<'a>>,
+}
+
+#[derive(Serialize)]
+struct Model<'a> {
+    kind: &'static str,
+    endpoint: &'a str,
+    name: &'a str,
+    patience_seconds: u64,
 }
 
 #[derive(Serialize)]
@@ -244,18 +299,18 @@ pub struct Planned {
     pub made: Vec<Held>,
 }
 
-/// Plan the service peer for `found`, called `called` by the user, with
+/// Plan the peer for `what`, called `called` by the user, with
 /// its page on loopback port `page` and its tunnel sent to at loopback
 /// port `tunnel`.
 ///
 /// # Errors
 ///
-/// When `called` is not a peer's name, or its config cannot be written
-/// as TOML.
+/// When `called` is not a peer's name, no image is said for it, or what
+/// was said of it does not make a peer's config.
 pub fn planned(
     config: &Path,
     settings: &Settings,
-    found: &Found,
+    what: What<'_>,
     called: &str,
     (page, tunnel): (u16, u16),
 ) -> Result<Planned, String> {
@@ -265,9 +320,20 @@ pub fn planned(
         ));
     }
     let listen = format!("127.0.0.1:{page}");
+    let (role, image) = match what {
+        What::Service(found) => ("service", settings.image(found.runtime)),
+        What::Model(_) => {
+            let none = "app.toml says no image for a model peer: [images] model = \"...\"";
+            ("model", settings.images.model.as_deref().ok_or(none)?)
+        }
+    };
+    let found = match what {
+        What::Service(found) => Some(found),
+        What::Model(_) => None,
+    };
     let written = Written {
         name: called,
-        role: "service",
+        role,
         state: "/state",
         tunnel: Tunnel {
             interface: "wg0",
@@ -278,13 +344,24 @@ pub fn planned(
         page: Page {
             listen: listen.clone(),
         },
-        server: Server {
+        server: found.map(|found| Server {
             command: &found.command,
             environment: &found.environment,
-        },
-        login: (!found.typed.is_empty()).then_some(Login {
-            secrets: &found.typed,
         }),
+        login: found
+            .filter(|found| !found.typed.is_empty())
+            .map(|found| Login {
+                secrets: &found.typed,
+            }),
+        model: match what {
+            What::Model(thinks) => Some(Model {
+                kind: "openai",
+                endpoint: &thinks.endpoint,
+                name: &thinks.model,
+                patience_seconds: thinks.patience,
+            }),
+            What::Service(_) => None,
+        },
     };
     let text = toml::to_string(&written).map_err(|error| error.to_string())?;
     let file = services(config).join(format!("{called}.toml"));
@@ -294,7 +371,7 @@ pub fn planned(
         let argv = std::iter::once(settings.docker.as_str()).chain(arguments.iter().copied());
         argv.map(str::to_owned).collect::<Vec<String>>()
     };
-    let start = vec![
+    let mut start = vec![
         // a network of its own: no other container is on it
         docker(&["network", "create", &held]),
         docker(&[
@@ -328,9 +405,16 @@ pub fn planned(
             &format!("{}:/config.toml:ro", file.display()),
             "--volume",
             &format!("{held}:/state"),
-            settings.image(found.runtime),
+            image,
         ]),
     ];
+    // a model's API may be on this machine, which a container reaches
+    // by Docker's name for it and not by loopback
+    if matches!(what, What::Model(_)) {
+        let host = ["--add-host", "host.docker.internal:host-gateway"];
+        let image = start[1].len() - 1;
+        start[1].splice(image..image, host.map(str::to_owned));
+    }
     let made = |what, kind: &str, remove: &[&str]| Held {
         what,
         probe: docker(&[kind, "inspect", &held]),
