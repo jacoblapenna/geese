@@ -19,6 +19,7 @@ use fastatp::authz::MemoryWireGuard;
 use fastatp::crypto::{SIGNING_ALGORITHM, Signer};
 use fastatp::dagcbor::Value;
 use fastatp::repo::Repo;
+use fastatp::source::{FrameSource, Health};
 use fastatp::storage::Storage;
 use geese::archive::{Archive, ArchiveError};
 use geese::host::Host;
@@ -175,6 +176,20 @@ async fn hosted(folder: &Path) -> (Host, fastatp::server::RepoHandle, String) {
     let reader = common::reader();
     host.admit("notes", &reader).await.unwrap();
     (host, desk, reader.wg_public_key)
+}
+
+#[tokio::test]
+async fn a_source_read_through_the_archive_still_says_how_its_link_is() {
+    let folder = tempfile::tempdir().unwrap();
+    let (host, desk, key) = hosted(folder.path()).await;
+    let archive = Archive::open(&folder.path().join("archive")).unwrap();
+    let (wire, faults) = Wire::new(&host, &key, desk.did());
+    let witness = archive.witness(desk.did(), wire);
+
+    faults.health.failed("gone");
+
+    let said = witness.health().unwrap().get();
+    assert!(matches!(said, Health::Lost { reason, .. } if reason == "gone"));
 }
 
 #[tokio::test]
