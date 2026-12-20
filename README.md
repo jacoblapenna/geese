@@ -254,6 +254,9 @@ they are connected it shows:
 - **Services**: each tool a service offers, with Allow, Ask me and
   Block. Pressing one signs new rules for that service, and the service
   reads them: a blocked tool is refused by the service itself.
+  A service that waits for something only you can give, a token typed
+  or a login, says so here and opens its own page in your browser. What
+  you type goes to that service's peer and never to the app.
 
 - **Add a service**, on the Services tab and on the Connect screen:
   see below.

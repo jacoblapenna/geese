@@ -31,7 +31,8 @@ fn window(phase: Phase) -> (Runtime<State>, UnboundedReceiver<Tell>) {
         system_dark: true,
         scale: 1.0,
     };
-    let mut window = Runtime::new(state, view, (520.0, 720.0), env);
+    // tall enough that nothing a test presses is scrolled out of sight
+    let mut window = Runtime::new(state, view, (520.0, 1400.0), env);
     window.frame(0.0);
     (window, told)
 }
@@ -161,6 +162,19 @@ fn what_a_service_may_do_is_said_tool_by_tool_and_a_call_is_walked_back() {
         mode: "allow".to_owned(),
     };
     assert_eq!(told.try_recv().unwrap(), rule);
+
+    // what its server needs is typed on its own page, opened from here
+    assert!(window.find("needs-clock").is_some());
+    press(&mut window, "login-clock");
+    assert_eq!(window.take_url_requests(), ["http://127.0.0.1:8102/"]);
+    let mut quiet = model::sample();
+    if let Phase::Running(look) = &mut quiet {
+        look.services[0].status = None;
+    }
+    window.state.show(Shown::Phase(quiet));
+    window.invalidate();
+    window.frame(1.0 / 60.0);
+    assert!(window.find("login-clock").is_none() && window.find("needs-clock").is_none());
 
     press(&mut window, "tab-asks");
     let (call, walk) = model::sample_walk();
@@ -903,7 +917,8 @@ async fn the_app_runs_against_peers_in_containers() {
 
     // a service is added: a real server from PyPI, looked up in a
     // registry stood up here, started by the app in a container
-    let at = registry("mcp-server-time", "2026.12.18", &[]).await;
+    // the registry says it reads a credential, so one has to be typed
+    let at = registry("mcp-server-time", "2026.12.18", &["TIME_TOKEN"]).await;
     let settings = format!(
         "registry = {at:?}\n\n[images]\nnode = \"geese-standin:node\"\n\
          python = \"geese-standin:python\"\n"
@@ -930,6 +945,19 @@ async fn the_app_runs_against_peers_in_containers() {
             .find(|seen| seen.name == "apptest-time")
             .cloned()
     };
+    // it offers nothing until what its server needs is typed, on its own
+    // page: the window says so and links there, and a browser does it
+    let status = |look: &Look| time(look).and_then(|seen| seen.status);
+    let waits = |look: &Look| status(look).is_some_and(|status| status.needs.is_some());
+    let waiting = status(&look(&mut showing, "the service to wait", &waits).await).unwrap();
+    assert!(waiting.needs.unwrap().contains("TIME_TOKEN"));
+    let page = waiting.login.unwrap();
+    let typed = reqwest::Client::new()
+        .post(format!("{page}keep"))
+        .header("origin", page.trim_end_matches('/'))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body("name=TIME_TOKEN&value=typed-on-its-own-page");
+    assert!(typed.send().await.unwrap().status().is_success());
     let offered = |look: &Look| time(look).is_some_and(|seen| !seen.tools.is_empty());
     let seen = look(&mut showing, "the added service's tools", &offered).await;
     assert!(

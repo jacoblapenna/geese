@@ -113,6 +113,21 @@ pub struct Service {
     /// The tools it offers, each with what the user's rules say of it.
     #[serde(default)]
     pub tools: Vec<Tool>,
+    /// What the service peer says of itself, once it has said anything.
+    #[serde(default)]
+    pub status: Option<Status>,
+}
+
+/// What a service peer says of itself. It is the service's to write.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Status {
+    /// Its own page, where what its server needs is typed. The peer
+    /// hands this on only when it is a page on this machine.
+    #[serde(default, deserialize_with = "words")]
+    pub login: Option<String>,
+    /// What it waits on a person for, when it does.
+    #[serde(default, deserialize_with = "words")]
+    pub needs: Option<String>,
 }
 
 /// A tool a service offers.
@@ -253,6 +268,7 @@ pub fn sample() -> Phase {
         "services": [{
             "name": "clock",
             "trouble": null,
+            "status": { "login": "http://127.0.0.1:8102/", "needs": "CLOCK_TOKEN is not typed yet" },
             "tools": [
                 { "name": "current_time", "description": "The time in a timezone.", "mode": "ask" },
                 { "name": "set_alarm", "description": null, "mode": "block" },
