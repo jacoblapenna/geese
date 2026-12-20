@@ -31,14 +31,25 @@ fn window(phase: Phase) -> (Runtime<State>, UnboundedReceiver<Tell>) {
         system_dark: true,
         scale: 1.0,
     };
-    // tall enough that nothing a test presses is scrolled out of sight
-    let mut window = Runtime::new(state, view, (520.0, 1400.0), env);
+    // the size the app opens at: what is below the fold is scrolled to
+    let mut window = Runtime::new(state, view, (520.0, 720.0), env);
+    window.set_wheel_glide(false);
     window.frame(0.0);
     (window, told)
 }
 
 fn press(window: &mut Runtime<State>, key: &str) {
-    let (x, y) = window.find(key).unwrap_or_else(|| panic!("no {key}"));
+    let at = |window: &Runtime<State>| window.find(key).unwrap_or_else(|| panic!("no {key}"));
+    for _ in 0..8 {
+        let (_, y) = at(window);
+        if (0.0..700.0).contains(&y) {
+            break;
+        }
+        window.wheel(260.0, 400.0, 400.0 - y);
+        window.frame(1.0 / 60.0);
+    }
+    let (x, y) = at(window);
+    assert!((0.0..720.0).contains(&y), "{key} cannot be scrolled to");
     window.pointer_down(x, y);
     window.pointer_up(x, y);
     window.frame(1.0 / 60.0);
@@ -948,9 +959,13 @@ async fn the_app_runs_against_peers_in_containers() {
     // it offers nothing until what its server needs is typed, on its own
     // page: the window says so and links there, and a browser does it
     let status = |look: &Look| time(look).and_then(|seen| seen.status);
-    let waits = |look: &Look| status(look).is_some_and(|status| status.needs.is_some());
-    let waiting = status(&look(&mut showing, "the service to wait", &waits).await).unwrap();
-    assert!(waiting.needs.unwrap().contains("TIME_TOKEN"));
+    let waits = |look: &Look| {
+        let needs = status(look).and_then(|status| status.needs);
+        needs.is_some_and(|needs| needs.contains("TIME_TOKEN"))
+    };
+    let seen = look(&mut showing, "the service to wait", &waits).await;
+    assert!(time(&seen).unwrap().tools.is_empty());
+    let waiting = status(&seen).unwrap();
     let page = waiting.login.unwrap();
     let typed = reqwest::Client::new()
         .post(format!("{page}keep"))

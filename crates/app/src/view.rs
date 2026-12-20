@@ -400,7 +400,8 @@ fn ruled(service: &Service, t: &Theme, dark: bool) -> El {
     }
     let status = service.status.as_ref();
     if let Some(needs) = status.and_then(|status| status.needs.as_ref()) {
-        let waits = format!("It waits for you: {needs}");
+        // the service's own words: it may wait on its server, not the user
+        let waits = format!("Not ready: {needs}");
         shown = shown.child(note(&waits, t.text).key(format!("needs-{name}")));
     }
     // what a service's server needs is typed on that service's own page,
