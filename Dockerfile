@@ -4,7 +4,7 @@
 # Both base images are pinned by digest. The Rust toolchain is the one
 # rust-toolchain.toml names, whatever the build image ships.
 
-FROM rust:1.100.1-slim-bookworm@sha256:2894403668800b13e1f4fb1bc7ef3e24698c7521f25881f689eca511ee1a961e AS build
+FROM rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS build
 WORKDIR /src
 COPY . .
 # What cargo downloads and compiles is kept between builds, outside the
